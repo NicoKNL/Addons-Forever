@@ -152,9 +152,9 @@ Exit codes: 0 ok, 1 fatal error, 2 offline-gate refusal (zero requests),
 
 ## Tests
 
-`cargo test --workspace` runs the offline suite: 510 tests (191 core + 310 GUI
-+ 9 md2html)
-as of v0.3.11+; no test opens a socket (the `[network] offline` gate is enforced
+`cargo test --workspace` runs the offline suite: 520 tests (191 core + 314 GUI
++ 15 md2html)
+as of v0.4.0; no test opens a socket (the `[network] offline` gate is enforced
 in the engine, and the perf rig's request counters assert zero on refusals).
 `FA_LIVE=1 cargo test --workspace -- --include-ignored` adds live smoke tests
 against CurseForge, Tukui, GitHub, MMOUI and the Hub.

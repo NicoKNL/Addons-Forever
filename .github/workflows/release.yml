@@ -149,7 +149,22 @@ jobs:
           cd artifacts
           find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
+      # The GitHub Release notes ARE the changelog: extract the section
+      # for this version (from its `## [x.y.z]` header to the next `## [`
+      # header) and fail closed when the release-prep did not stamp one.
+      - name: Extract release notes from CHANGELOG
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
+          awk -v hdr="## [$VERSION]" '
+            index($0, hdr) == 1 {insec = 1; print; next}
+            insec && /^## \[/ {exit}
+            insec {print}
+          ' CHANGELOG.md > notes.md
+          test -s notes.md
+          echo "release notes: $(wc -l < notes.md) lines, section header:"
+          head -1 notes.md
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
-          generate_release_notes: true
+          body_path: notes.md

@@ -42,8 +42,12 @@ Addons Forever: a portable addon manager for World of Warcraft: Forever
 ## Release workflow
 
 - Do not tag or publish a release on every commit. The human tests
-  builds first; cut a release (version bump, tag, push tag) only when
-  explicitly asked.
+  builds first; cut a release (version bump, CHANGELOG section, tag,
+  push tag) only when explicitly asked. The GitHub Release notes are
+  the CHANGELOG section for the tag's version (the publish job extracts
+  the `## [x.y.z]` section from `CHANGELOG.md` and fails when none is
+  stamped) — write that section in end-user language, without internal
+  task identifiers.
 - Release artifacts are built by GitHub Actions on tag push (`.github/
   workflows/release.yml`): the official Windows release is
   `x86_64-pc-windows-msvc` (Rust's canonical Windows target: native
