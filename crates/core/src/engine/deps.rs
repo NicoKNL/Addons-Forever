@@ -35,27 +35,39 @@ pub fn declared_dependencies(addons_dir: &Path, folders: &[String]) -> Vec<Decla
     let mut out: Vec<DeclaredDep> = Vec::new();
     for folder in folders {
         let dir = addons_dir.join(folder);
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         let mut tocs: Vec<_> = entries
             .flatten()
-            .filter(|e| e.path().extension().map(|x| x.eq_ignore_ascii_case("toc")).unwrap_or(false))
+            .filter(|e| {
+                e.path()
+                    .extension()
+                    .map(|x| x.eq_ignore_ascii_case("toc"))
+                    .unwrap_or(false)
+            })
             .map(|e| e.path())
             .collect();
         tocs.sort();
         for toc in tocs {
-            let Ok(text) = std::fs::read_to_string(&toc) else { continue };
+            let Ok(text) = std::fs::read_to_string(&toc) else {
+                continue;
+            };
             for line in text.lines().take(80) {
-                let Some(rest) = line.strip_prefix("## ") else { continue };
-                let (header, required) =
-                    if let Some(h) = strip_prefix_ci(rest, "Dependencies:").or_else(|| strip_prefix_ci(rest, "RequiredDeps:")) {
-                        (h, true)
-                    } else if let Some(h) = strip_prefix_ci(rest, "OptionalDependencies:")
-                        .or_else(|| strip_prefix_ci(rest, "OptionalDeps:"))
-                    {
-                        (h, false)
-                    } else {
-                        continue;
-                    };
+                let Some(rest) = line.strip_prefix("## ") else {
+                    continue;
+                };
+                let (header, required) = if let Some(h) = strip_prefix_ci(rest, "Dependencies:")
+                    .or_else(|| strip_prefix_ci(rest, "RequiredDeps:"))
+                {
+                    (h, true)
+                } else if let Some(h) = strip_prefix_ci(rest, "OptionalDependencies:")
+                    .or_else(|| strip_prefix_ci(rest, "OptionalDeps:"))
+                {
+                    (h, false)
+                } else {
+                    continue;
+                };
                 for dep in header.split(',') {
                     let dep = dep.trim();
                     if dep.is_empty() || dep.eq_ignore_ascii_case("Blizzard") {
@@ -65,7 +77,10 @@ pub fn declared_dependencies(addons_dir: &Path, folders: &[String]) -> Vec<Decla
                     // upgrades an earlier optional one
                     match out.iter_mut().find(|d| d.name.eq_ignore_ascii_case(dep)) {
                         Some(existing) => existing.required |= required,
-                        None => out.push(DeclaredDep { name: dep.to_string(), required }),
+                        None => out.push(DeclaredDep {
+                            name: dep.to_string(),
+                            required,
+                        }),
                     }
                 }
             }
@@ -89,7 +104,9 @@ pub fn embedded_names(addons_dir: &Path, folders: &[String]) -> Vec<String> {
         if depth > 2 {
             return;
         }
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in entries.flatten() {
             let path = e.path();
             let name = e.file_name().to_string_lossy().to_string();
@@ -97,10 +114,18 @@ pub fn embedded_names(addons_dir: &Path, folders: &[String]) -> Vec<String> {
             if ft.is_dir() {
                 out.push(name.clone());
                 titles_in_depth(&path, out, depth + 1);
-            } else if path.extension().map(|x| x.eq_ignore_ascii_case("toc")).unwrap_or(false) {
-                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            } else if path
+                .extension()
+                .map(|x| x.eq_ignore_ascii_case("toc"))
+                .unwrap_or(false)
+            {
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
                 for line in text.lines().take(40) {
-                    if let Some(t) = strip_prefix_ci(line.strip_prefix("## ").unwrap_or(line), "Title:") {
+                    if let Some(t) =
+                        strip_prefix_ci(line.strip_prefix("## ").unwrap_or(line), "Title:")
+                    {
                         out.push(strip_color_codes(t));
                     }
                 }
@@ -125,7 +150,11 @@ fn strip_color_codes(s: &str) -> String {
                 Some('c') => {
                     chars.next();
                     for _ in 0..8 {
-                        if chars.peek().map(|x| x.is_ascii_alphanumeric()).unwrap_or(false) {
+                        if chars
+                            .peek()
+                            .map(|x| x.is_ascii_alphanumeric())
+                            .unwrap_or(false)
+                        {
                             chars.next();
                         }
                     }
@@ -144,15 +173,20 @@ fn strip_color_codes(s: &str) -> String {
 
 /// Which declared deps have no folder in the AddOns dir (case-insensitive),
 /// excluding names present in `satisfied_extra` (bundle-internal names).
-pub fn unmet_dependencies(addons_dir: &Path, deps: &[DeclaredDep], satisfied_extra: &[String]) -> Vec<DepStatus> {
+pub fn unmet_dependencies(
+    addons_dir: &Path,
+    deps: &[DeclaredDep],
+    satisfied_extra: &[String],
+) -> Vec<DepStatus> {
     let present = |name: &str| -> bool {
-        satisfied_extra.iter().any(|s| s.eq_ignore_ascii_case(name))
-            || {
-                let Ok(entries) = std::fs::read_dir(addons_dir) else { return false };
-                entries.flatten().any(|e| {
-                    e.path().is_dir() && e.file_name().to_string_lossy().eq_ignore_ascii_case(name)
-                })
-            }
+        satisfied_extra.iter().any(|s| s.eq_ignore_ascii_case(name)) || {
+            let Ok(entries) = std::fs::read_dir(addons_dir) else {
+                return false;
+            };
+            entries.flatten().any(|e| {
+                e.path().is_dir() && e.file_name().to_string_lossy().eq_ignore_ascii_case(name)
+            })
+        }
     };
     deps.iter()
         .map(|d| DepStatus {
@@ -167,7 +201,12 @@ pub fn unmet_dependencies(addons_dir: &Path, deps: &[DeclaredDep], satisfied_ext
 
 /// Exact, case-insensitive name match against each searchable provider's
 /// top results, in order: CurseForge, WowUp Hub, Tukui, WoWInterface.
-pub async fn resolve_source(ctx: &AppCtx, reg: &Registry, sel: &FileSelect, name: &str) -> Option<(ProviderKind, String)> {
+pub async fn resolve_source(
+    ctx: &AppCtx,
+    reg: &Registry,
+    sel: &FileSelect,
+    name: &str,
+) -> Option<(ProviderKind, String)> {
     for provider in [
         ProviderKind::Curse,
         ProviderKind::WowUpHub,
@@ -194,9 +233,8 @@ pub async fn resolve_source(ctx: &AppCtx, reg: &Registry, sel: &FileSelect, name
                 let total = page.total as usize;
                 let n = page.items.len();
                 items.extend(page.items);
-                let full = n == 0
-                    || items.len() >= total.min(500)
-                    || (items.len() < total && n < 50);
+                let full =
+                    n == 0 || items.len() >= total.min(500) || (items.len() < total && n < 50);
                 if full {
                     break;
                 }
@@ -225,7 +263,8 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     // ASCII byte comparison: on a match the prefix occupies whole bytes,
     // so the slice boundary is a char boundary (TOC lines are UTF-8 and real
     // addons ship Cyrillic characters, e.g. Details!).
-    if bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes()) {
+    if bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    {
         Some(&s[prefix.len()..])
     } else {
         None
@@ -333,9 +372,18 @@ mod tests {
         std::fs::create_dir_all(addons.join("bigwigs_core")).unwrap();
         std::fs::create_dir_all(addons.join("Details")).unwrap();
         let deps = vec![
-            DeclaredDep { name: "BigWigs_Core".into(), required: true },
-            DeclaredDep { name: "Details".into(), required: true },
-            DeclaredDep { name: "MissingLib".into(), required: false },
+            DeclaredDep {
+                name: "BigWigs_Core".into(),
+                required: true,
+            },
+            DeclaredDep {
+                name: "Details".into(),
+                required: true,
+            },
+            DeclaredDep {
+                name: "MissingLib".into(),
+                required: false,
+            },
         ];
         let unmet = unmet_dependencies(addons, &deps, &[]);
         assert_eq!(unmet.len(), 1);
@@ -356,7 +404,10 @@ mod tests {
         )
         .unwrap();
         let deps = declared_dependencies(addons, &["Details".into()]);
-        assert_eq!(deps.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Details_Lib", "CoolAddon"]);
+        assert_eq!(
+            deps.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            ["Details_Lib", "CoolAddon"]
+        );
     }
 
     #[test]
@@ -366,8 +417,14 @@ mod tests {
         // offered for install; real missing addons must.
         let tmp = tempfile::tempdir().unwrap();
         let addons = tmp.path();
-        toc(&addons.join("Questie"), "## Title: Questie\n## OptionalDeps: QuestieDB, LibStub, Ace3\n");
-        toc(&addons.join("Questie/Libs/LibStub"), "## Title: Lib: |cFF00FF00LibStub|r\n");
+        toc(
+            &addons.join("Questie"),
+            "## Title: Questie\n## OptionalDeps: QuestieDB, LibStub, Ace3\n",
+        );
+        toc(
+            &addons.join("Questie/Libs/LibStub"),
+            "## Title: Lib: |cFF00FF00LibStub|r\n",
+        );
         std::fs::create_dir_all(addons.join("Questie/Libs/Ace3")).unwrap();
         let declared = declared_dependencies(addons, &["Questie".into()]);
         assert_eq!(declared.len(), 3);
@@ -376,13 +433,19 @@ mod tests {
         assert!(embedded.iter().any(|n| n == "LibStub"));
         assert!(embedded.iter().any(|n| n == "Ace3"));
         let unmet = unmet_dependencies(addons, &declared, &embedded);
-        assert_eq!(unmet.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["QuestieDB"]);
+        assert_eq!(
+            unmet.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            ["QuestieDB"]
+        );
     }
 
     #[test]
     fn color_codes_stripped_from_titles() {
         assert_eq!(strip_color_codes("Questie|cFF00FF00 v12|r"), "Questie v12");
-        assert_eq!(strip_color_codes("Lib: |cFF00FF00LibStub|r"), "Lib: LibStub");
+        assert_eq!(
+            strip_color_codes("Lib: |cFF00FF00LibStub|r"),
+            "Lib: LibStub"
+        );
         assert_eq!(strip_color_codes("Plain"), "Plain");
     }
 
@@ -390,11 +453,17 @@ mod tests {
     fn name_signature_matches_reordered_words() {
         // live spoken case: TOC OptionalDeps `SpokenReadablesAudio` is the
         // CurseForge project "Spoken Audio: Readables"
-        assert!(name_match("Spoken Audio: Readables", "SpokenReadablesAudio"));
+        assert!(name_match(
+            "Spoken Audio: Readables",
+            "SpokenReadablesAudio"
+        ));
         assert!(name_match("SpokenPlacesAudio", "Spoken Audio: Places"));
         assert!(name_match("Details! [Ex]", "Details!"));
         // token multisets must not collide
-        assert!(!name_match("Spoken Audio: Readables", "Spoken Audio: Places"));
+        assert!(!name_match(
+            "Spoken Audio: Readables",
+            "Spoken Audio: Places"
+        ));
         assert!(!name_match("Questie Classic", "Questie Classic Companion"));
     }
 
@@ -410,7 +479,10 @@ mod tests {
         // A BigWigs module declares `## Dependencies: BigWigs`.
         let tmp = tempfile::tempdir().unwrap();
         let addons = tmp.path();
-        toc(&addons.join("BigWigs_Core"), "## Title: BigWigs Core\n## Dependencies: BigWigs\n");
+        toc(
+            &addons.join("BigWigs_Core"),
+            "## Title: BigWigs Core\n## Dependencies: BigWigs\n",
+        );
         toc(&addons.join("BigWigs"), "## Title: BigWigs\n");
 
         // Core present: dependency is satisfied, nothing to prompt.

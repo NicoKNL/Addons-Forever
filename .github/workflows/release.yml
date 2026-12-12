@@ -13,6 +13,8 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
           # the stock macos-latest queues chronically starve (jobs get
@@ -28,9 +30,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      # rust-toolchain.toml pins 1.100.1 with no targets, so rustup's pinned
+      # override (auto-installed, target-less) compiles the build and the
+      # target std installed above is not the one used (E0463). Run in-repo
+      # so the target lands in the pinned toolchain the build actually uses.
+      - name: Install target into pinned toolchain
+        run: rustup target add ${{ matrix.target }}
+      - name: Toolchain + target audit
+        run: rustup show
       - uses: Swatinem/rust-cache@v2
       - name: mingw toolchain (windows gnu build)
-        if: matrix.os == 'windows-latest'
+        if: matrix.target == 'x86_64-pc-windows-gnu'
         run: |
           echo "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
           echo "CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc" | Out-File -FilePath $env:GITHUB_ENV -Append
@@ -61,6 +71,9 @@ jobs:
 
   release:
     needs: build
+    # AF-IMP-2: publish only on real release tags. `workflow_dispatch` runs
+    # build artifacts for testing and must not publish a release.
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -69,6 +82,14 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      # AF-IMP-2: per-archive SHA256SUMS published with the assets; this is
+      # the self-hosted digest source the self-update verification consumes
+      # (crates/gui/src/selfupdate.rs).
+      - name: Generate SHA256SUMS
+        run: |
+          cd artifacts
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS
+          cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*

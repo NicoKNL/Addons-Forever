@@ -106,7 +106,7 @@ async fn probe(ctx: &AppCtx, url: &str) -> Result<reqwest::Response> {
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_string()))
         .ok_or_else(|| Error::provider("Zip URL", format!("cannot parse URL: {url}")))?;
-    net::ensure_allowed(url, &[host.clone()])?;
+    net::ensure_allowed(url, std::slice::from_ref(&host))?;
     net::authorize_host(&host);
     let head = ctx.http.head(url).send().await?;
     if head.status().is_success() {
@@ -263,11 +263,18 @@ mod tests {
             // Error::Blocked, proves the authorization)
             let ids = ["https://evil.example/addon.zip".to_string()];
             let err = ZipProvider.meta(&ctx, &ids).await.unwrap_err();
-            assert!(!matches!(err, Error::Blocked { .. }), "user host must be authorized: {err}");
+            assert!(
+                !matches!(err, Error::Blocked { .. }),
+                "user host must be authorized: {err}"
+            );
             // plaintext is still refused (meta skips non-https URLs; the
             // privacy layer refuses them outright)
             assert!(
-                crate::net::ensure_allowed("http://evil.example/addon.zip", &["evil.example".into()]).is_err(),
+                crate::net::ensure_allowed(
+                    "http://evil.example/addon.zip",
+                    &["evil.example".into()]
+                )
+                .is_err(),
                 "http must never be allowed, even for a user host"
             );
         });

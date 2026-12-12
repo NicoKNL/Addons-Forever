@@ -108,9 +108,22 @@ Common rules:
   → `{addons:[{id,repository,repository_name,source,description(html strip),homepage,
   image_url,owner_name,total_download_count,topics,releases[]}]}` (query REQUIRED, min 2 chars).
 - Item external_id = id as string. Releases: download_url, tag_name, game_version,
-  game_type, prerelease, published_at, addonFolders[] (folder names!), toc_version.
-- RemoteFile: file_id tag_name, version toc_version fallback tag, flavors [flavor] from
-  game_type map, date published_at, url download_url.
+  game_type, prerelease, published_at, addonFolders[] (folder names!), toc_version,
+  game_versions[] {game_type, interface} (interface as a STRING on the live API).
+- RemoteFile: file_id tag_name, flavors [flavor] from game_type map, date published_at,
+  url download_url.
+- Version (AF-IMP4 I-3, normative): the hub publishes **interface numbers** (e.g. `11502`)
+  in `game_versions[].interface` and as `toc_version` on GitHub-sourced addons. The
+  interface number is parsed into its own field (`HubGameVersion.interface: Option<u32>`,
+  string tolerated, non-numeric → None) and is available for capability use; it MUST
+  NOT be used as `version` when a tag-style version exists. Tag-style = dotted
+  `X.Y`/`X.Y.Z` with an optional leading `v` (the comparator vocabulary: `util::version_key`
+  keys a dotted version to ≥2 components; a bare `11502` keys to one). `version` is,
+  in order: (a) tag_name if tag-style, (b) toc_version if tag-style, (c) tag_name,
+  (d) toc_version, (e) release-{idx}. Rationale: an interface number as version compares
+  far above a dotted TOC version (`11502 > 1.4.9`) and fabricates a bogus one-shot
+  "update" for Hub-bound addons, and disagrees with the GitHub display of the same
+  release.
 - meta(): `GET /addons/{id}` (single).
 - Scan: folders with TOC `## X-Wago-ID:` — NO (that's wago). Scan: name-similarity over a
   search of the folder name (best-effort, threshold >= 0.85 using a simple normalized

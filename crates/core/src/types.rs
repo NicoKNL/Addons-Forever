@@ -74,7 +74,9 @@ impl ProviderKind {
 }
 
 /// Release channel of a file; ordered so `file.channel <= user_channel` filters.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
     #[default]
@@ -205,7 +207,11 @@ pub struct AppCtx {
 impl AppCtx {
     pub fn new(cfg: Arc<AppConfig>, app_version: &'static str) -> Self {
         let ua = cfg.user_agent(app_version);
-        AppCtx { http: crate::net::build_client(&ua), cfg, app_version }
+        AppCtx {
+            http: crate::net::build_client(&ua),
+            cfg,
+            app_version,
+        }
     }
 
     /// `[network] offline` enforcement. Every code path that can touch the
@@ -249,7 +255,12 @@ impl FileSelect {
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| crate::flavor::default_client_version(cfg.app.flavor));
         let interface = crate::flavor::version_to_interface(&version).unwrap_or(0);
-        FileSelect { flavor: cfg.app.flavor, interface, version, channel }
+        FileSelect {
+            flavor: cfg.app.flavor,
+            interface,
+            version,
+            channel,
+        }
     }
 }
 
@@ -306,6 +317,21 @@ pub trait Provider: Send + Sync {
         sel: &FileSelect,
     ) -> Result<SearchPage>;
 
+    /// The direct download URL for one file, fetched **lazily** at download
+    /// time (AF-PERF-c). Providers whose metadata already carries the URL
+    /// (every provider except CurseForge, which hides it behind a per-file
+    /// endpoint) return it untouched — zero extra requests. CurseForge resolves
+    /// the single file about to be downloaded, so a scan/check never pays for
+    /// URL resolution. The install/download path is the only caller.
+    async fn resolve_download_url(
+        &self,
+        _ctx: &AppCtx,
+        _meta: &RemoteMeta,
+        file: &RemoteFile,
+    ) -> Result<String> {
+        Ok(file.url.clone())
+    }
+
     /// Changelog text for a file (markdown/html as provided).
     async fn changelog(
         &self,
@@ -313,7 +339,10 @@ pub trait Provider: Send + Sync {
         _meta: &RemoteMeta,
         file: &RemoteFile,
     ) -> Result<Option<String>> {
-        Ok(file.changelog_url.clone().map(|u| format!("Changelog: {u}")))
+        Ok(file
+            .changelog_url
+            .clone()
+            .map(|u| format!("Changelog: {u}")))
     }
 
     /// Pick the best file for a selection. Overridable for providers with rich
@@ -323,13 +352,20 @@ pub trait Provider: Send + Sync {
     }
 }
 
-/// Generic file selection: compatible flavor, channel, newest date then highest version.
+/// Generic file selection: compatible flavor, channel, newest version then
+/// newest date. AF-IMP4 O-1: version-newness is the primary key and the
+/// publish date only breaks ties — a hotfix published later on an OLD line
+/// (1.1.1, date 300) must never outrank the newest release (1.2.0, date 200)
+/// and offer a downgrade as an "update". The key is the digits-only
+/// `version_key` (flavor-suffix-blind: tag `v1.0-forever` keys `[1,0]`),
+/// which is enough to order release lines; the full comparator (`version_cmp`,
+/// letter tags included) drives update-needed, not the ranking key.
 pub fn pick_generic(meta: &RemoteMeta, sel: &FileSelect) -> Option<RemoteFile> {
     let best = |files: &[&RemoteFile]| -> Option<RemoteFile> {
         files
             .iter()
             .copied()
-            .max_by_key(|f| (f.date.unwrap_or(0), crate::util::version_key(&f.version)))
+            .max_by_key(|f| (crate::util::version_key(&f.version), f.date.unwrap_or(0)))
             .cloned()
     };
     let candidates: Vec<&RemoteFile> = meta
@@ -349,11 +385,12 @@ pub fn pick_generic(meta: &RemoteMeta, sel: &FileSelect) -> Option<RemoteFile> {
         return Some(f);
     }
     // compatible-any: providers with no flavor metadata at all
-    best(&
-        candidates
+    best(
+        &candidates
             .into_iter()
             .filter(|f| f.flavors.is_empty() && !f.flavor_meta)
-            .collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// Parse a loose version string into a comparable numeric key.
@@ -419,7 +456,41 @@ mod pick_tests {
         // GitHub releases and plain zips publish no flavor metadata: they must
         // keep installing (the catchall is their only path).
         let meta = meta_of(vec![rf("zip-1", &[], false, 100)]);
-        assert_eq!(pick_generic(&meta, &sel(Flavor::Forever)).unwrap().file_id, "zip-1");
+        assert_eq!(
+            pick_generic(&meta, &sel(Flavor::Forever)).unwrap().file_id,
+            "zip-1"
+        );
+    }
+
+    fn rf_v(
+        id: &str,
+        version: &str,
+        flavors: &[Flavor],
+        flavor_meta: bool,
+        date: i64,
+    ) -> RemoteFile {
+        RemoteFile {
+            version: version.into(),
+            ..rf(id, flavors, flavor_meta, date)
+        }
+    }
+
+    #[test]
+    fn pick_prefers_newest_version_over_newer_dated_hotfix() {
+        // AF-IMP4 O-1: a hotfix published on the OLD line (1.1.1, date 300)
+        // must not outrank the newest release (1.2.0, date 200): the pick
+        // ranks by version-newness FIRST, publish date is only the tiebreak.
+        // Picking 1.1.1 here offers a downgrade of an installed 1.1.0 as an
+        // "update".
+        let meta = meta_of(vec![
+            rf_v("f120", "1.2.0", &[Flavor::Retail], true, 200),
+            rf_v("f111", "1.1.1", &[Flavor::Retail], true, 300),
+        ]);
+        let picked = pick_generic(&meta, &sel(Flavor::Retail)).expect("retail stable file");
+        assert_eq!(
+            picked.version, "1.2.0",
+            "the newest version must win over a later-dated hotfix on an old line"
+        );
     }
 
     #[test]
@@ -429,6 +500,9 @@ mod pick_tests {
             rf("untagged", &[], false, 200),
             rf("forever", &[Flavor::Forever], true, 100),
         ]);
-        assert_eq!(pick_generic(&meta, &sel(Flavor::Forever)).unwrap().file_id, "forever");
+        assert_eq!(
+            pick_generic(&meta, &sel(Flavor::Forever)).unwrap().file_id,
+            "forever"
+        );
     }
 }

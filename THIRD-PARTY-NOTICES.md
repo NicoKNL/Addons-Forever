@@ -20,7 +20,6 @@ themselves; the summary obligations below are met by this file plus the source.
 
 | Crate | License |
 |---|---|
-| `anyhow` 1.0.104 | MIT OR Apache-2.0 |
 | `async-trait` 0.1.92 | MIT OR Apache-2.0 |
 | `chrono` 0.4.45 | MIT OR Apache-2.0 |
 | `dirs` 7.0.0 | MIT OR Apache-2.0 |
@@ -31,7 +30,6 @@ themselves; the summary obligations below are met by this file plus the source.
 | `rust-ini` 0.21.3 | MIT |
 | `reqwest` 0.13.5 | MIT OR Apache-2.0 |
 | `rustls` 0.23.46 | Apache-2.0 OR ISC OR MIT |
-| `semver` 1.0.28 | MIT OR Apache-2.0 |
 | `serde` 1.0.229 | MIT OR Apache-2.0 |
 | `serde_json` 1.0.154 | MIT OR Apache-2.0 |
 | `thiserror` 2.0.21 | MIT OR Apache-2.0 |
@@ -45,16 +43,14 @@ themselves; the summary obligations below are met by this file plus the source.
 | `eframe` 0.37.0 | MIT OR Apache-2.0 |
 | `egui` 0.37.0 | MIT OR Apache-2.0 |
 | `egui_extras` 0.37.0 | MIT OR Apache-2.0 |
-| `interprocess` 2.4.7 | 0BSD OR Apache-2.0 |
 | `open` 5.4.5 | MIT |
 | `png` 0.18.1 | MIT OR Apache-2.0 |
 | `rfd` 0.15.4 | MIT |
-| `self_update` 1.3.3 | MIT |
-| `tracing-appender` 0.2.5 | MIT |
+| `self_update` 1.3.3 (Windows target) | MIT |
 
 ## Full dependency list
 
-342 crates (runtime graph).
+337 crates (runtime graph).
 
 | Crate | Version | License |
 |---|---|---|
@@ -62,7 +58,6 @@ themselves; the summary obligations below are met by this file plus the source.
 | `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | `ahash` | 0.8.12 | MIT OR Apache-2.0 |
 | `aho-corasick` | 1.1.5 | Unlicense OR MIT |
-| `anyhow` | 1.0.104 | MIT OR Apache-2.0 |
 | `arrayvec` | 0.7.8 | MIT OR Apache-2.0 |
 | `as-raw-xcb-connection` | 1.0.1 | MIT OR Apache-2.0 |
 | `ashpd` | 0.11.1 | MIT |
@@ -114,7 +109,6 @@ themselves; the summary obligations below are met by this file plus the source.
 | `displaydoc` | 0.2.7 | MIT OR Apache-2.0 |
 | `dlib` | 0.5.3 | MIT |
 | `dlv-list` | 0.5.2 | MIT OR Apache-2.0 |
-| `doctest-file` | 1.1.1 | 0BSD |
 | `document-features` | 0.2.12 | MIT OR Apache-2.0 |
 | `downcast-rs` | 1.2.1 | MIT/Apache-2.0 |
 | `dpi` | 0.1.2 | Apache-2.0 AND MIT |
@@ -196,7 +190,6 @@ themselves; the summary obligations below are met by this file plus the source.
 | `indexmap` | 2.14.2 | Apache-2.0 OR MIT |
 | `inotify` | 0.11.5 | ISC |
 | `inotify-sys` | 0.1.8 | ISC |
-| `interprocess` | 2.4.7 | 0BSD OR Apache-2.0 |
 | `ipnet` | 2.12.2 | MIT OR Apache-2.0 |
 | `is-docker` | 0.2.0 | MIT |
 | `is-wsl` | 0.4.0 | MIT |
@@ -303,7 +296,6 @@ themselves; the summary obligations below are met by this file plus the source.
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 |
 | `static_assertions` | 1.1.0 | MIT OR Apache-2.0 |
 | `subtle` | 2.6.1 | BSD-3-Clause |
-| `symlink` | 0.1.0 | MIT/Apache-2.0 |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 |
 | `syn` | 3.0.9 | MIT OR Apache-2.0 |
 | `sync_wrapper` | 1.0.2 | Apache-2.0 |
@@ -330,7 +322,6 @@ themselves; the summary obligations below are met by this file plus the source.
 | `tower-layer` | 0.3.3 | MIT |
 | `tower-service` | 0.3.3 | MIT |
 | `tracing` | 0.1.44 | MIT |
-| `tracing-appender` | 0.2.5 | MIT |
 | `tracing-attributes` | 0.1.31 | MIT |
 | `tracing-core` | 0.1.36 | MIT |
 | `tracing-log` | 0.2.0 | MIT |

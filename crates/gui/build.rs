@@ -80,7 +80,10 @@ fn compile_rc_windres(out: &Path, obj: &Path) -> bool {
             if let Some(pp) = pre {
                 cmd.arg(format!("--preprocessor={pp}"));
             }
-            cmd.args(["--output-format=coff", "-i"]).arg(out.join("app.rc")).arg("-o").arg(obj);
+            cmd.args(["--output-format=coff", "-i"])
+                .arg(out.join("app.rc"))
+                .arg("-o")
+                .arg(obj);
             if matches!(cmd.current_dir(out).status(), Ok(s) if s.success()) {
                 return true;
             }
@@ -90,8 +93,12 @@ fn compile_rc_windres(out: &Path, obj: &Path) -> bool {
 }
 
 fn compile_rc_msvc(out: &Path, obj: &Path) -> bool {
-    if !std::env::var("CC").map(|c| c.contains("msvc")).unwrap_or(false)
-        && !std::env::var("TARGET").map(|t| t.contains("msvc")).unwrap_or(false)
+    if !std::env::var("CC")
+        .map(|c| c.contains("msvc"))
+        .unwrap_or(false)
+        && !std::env::var("TARGET")
+            .map(|t| t.contains("msvc"))
+            .unwrap_or(false)
     {
         return false;
     }

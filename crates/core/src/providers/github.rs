@@ -211,9 +211,16 @@ pub fn tag_in_stream(tag: &str, stream: &str) -> bool {
     if tag.eq_ignore_ascii_case(stream) {
         return true;
     }
-    if tag.len() > stream.len() && tag[..stream.len()].eq_ignore_ascii_case(stream) {
+    if tag.len() > stream.len()
+        && tag.as_bytes()[..stream.len()].eq_ignore_ascii_case(stream.as_bytes())
+    {
         // segment-aligned prefix: `quests-audio/v2.5.0`, `quests-audio-acted/v1`
-        return matches!(tag.as_bytes().get(stream.len()), Some(b'/') | Some(b'-') | Some(b':') | Some(b'.'));
+        // (AF-IMP-1: byte-slice compare, never a `str` index: a non-ASCII byte
+        // at the stream-length boundary would panic a char-boundary slice)
+        return matches!(
+            tag.as_bytes().get(stream.len()),
+            Some(b'/') | Some(b'-') | Some(b':') | Some(b'.')
+        );
     }
     // loose fallback: the stream is one hyphen/slash/dot-delimited token
     tag.to_ascii_lowercase()
@@ -437,8 +444,13 @@ fn select_releases(mut rels: Vec<GhRelease>) -> Vec<GhRelease> {
 /// Pick score: 0 = excluded (incompatible flavor), 1 = flavor-agnostic,
 /// 2 = explicitly labeled for `sel.flavor`. Retail prefers the no-client-suffix
 /// asset, so unlabeled files score 2 there (spec §2.2).
-/// Rank key: (score, date desc, stable-before-prerelease, version key).
-fn file_rank(f: &RemoteFile, sel: &FileSelect) -> Option<(u8, i64, u8, Vec<u64>)> {
+/// Rank key: (score, version key, stable-before-prerelease, date). AF-IMP4
+/// O-1: flavor compatibility stays primary, then **version-newness** — a
+/// later-dated hotfix on an old line must not outrank the newest release (the
+/// old date-first key offered a downgrade as an "update"). Publish date is the
+/// last tiebreak, after stable-before-prerelease. The key is the digits-only,
+/// flavor-suffix-blind `version_key`, adequate for ordering release lines.
+fn file_rank(f: &RemoteFile, sel: &FileSelect) -> Option<(u8, Vec<u64>, u8, i64)> {
     if f.channel > sel.channel {
         return None;
     }
@@ -456,9 +468,9 @@ fn file_rank(f: &RemoteFile, sel: &FileSelect) -> Option<(u8, i64, u8, Vec<u64>)
     let stable = if f.channel == Channel::Stable { 1 } else { 0 };
     Some((
         score,
-        f.date.unwrap_or(0),
-        stable,
         crate::util::version_key(&f.version),
+        stable,
+        f.date.unwrap_or(0),
     ))
 }
 
@@ -471,7 +483,10 @@ async fn gh_send(ctx: &AppCtx, url: &str, accept: &str) -> Result<reqwest::Respo
     // to asset download hosts
     let to_api = reqwest::Url::parse(url)
         .ok()
-        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.github.com")))
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.eq_ignore_ascii_case("api.github.com"))
+        })
         .unwrap_or(false);
     let token = ctx.cfg.network.github_token.trim();
     if !token.is_empty() && to_api {
@@ -577,7 +592,9 @@ impl Provider for GitHubProvider {
                 }
             };
             let rels: Vec<GhRelease> = match &stream {
-                None => match gh_json(ctx, &format!("{API}/repos/{repo_id}/releases?per_page=10")).await {
+                None => match gh_json(ctx, &format!("{API}/repos/{repo_id}/releases?per_page=10"))
+                    .await
+                {
                     Ok(r) => r,
                     Err(e) => {
                         if is_rate_limit(&e) {
@@ -766,6 +783,23 @@ mod tests {
              ]}"#,
         )
         .unwrap()
+    }
+
+    /// AF-IMP-1: mid-UTF8 tag prefixes must not panic. `stream.len()` is a
+    /// byte count; slicing `tag` at it can land inside a multi-byte character.
+    #[test]
+    fn tag_in_stream_hostile_multibyte_prefixes() {
+        // 2-byte char at the boundary: `é` is [0xC3, 0xA9]
+        assert!(!tag_in_stream("é2.5.0", "e2"));
+        assert!(!tag_in_stream("é/x1", "e"));
+        assert!(!tag_in_stream("日本語v1", "en"));
+        assert!(!tag_in_stream("quests-audio/v2.5.0", "quests-audio-"));
+        // the ASCII behaviour is unchanged
+        assert!(tag_in_stream("quests-audio/v2.5.0", "quests-audio"));
+        assert!(tag_in_stream("QUESTS-AUDIO-1.2", "quests-audio"));
+        assert!(!tag_in_stream("quests-audioxyz", "quests-audio"));
+        assert!(!tag_in_stream("", "x"));
+        assert!(!tag_in_stream("x", ""));
     }
 
     #[test]
@@ -1012,6 +1046,78 @@ mod tests {
     }
 
     #[test]
+    fn o1_github_prefers_newest_version_over_newer_dated_hotfix() {
+        // AF-IMP4 O-1 matrix: 1.2.0 published at epoch 200, hotfix 1.1.1 at
+        // epoch 300 on the old line. The GitHub pick must offer 1.2.0 — the
+        // newest version — not the later-dated hotfix.
+        let mut newest = release_fixture();
+        newest.id = 9100;
+        newest.tag_name = "v1.2.0".into();
+        newest.published_at = Some("1970-01-01T00:03:20Z".into()); // epoch 200
+        newest.assets = vec![GhAsset {
+            id: 1,
+            name: "Name-1.2.0.zip".into(),
+            content_type: "application/zip".into(),
+            ..Default::default()
+        }];
+        let mut hotfix = release_fixture();
+        hotfix.id = 9101;
+        hotfix.tag_name = "v1.1.1".into();
+        hotfix.published_at = Some("1970-01-01T00:05:00Z".into()); // epoch 300
+        hotfix.assets = vec![GhAsset {
+            id: 2,
+            name: "Name-1.1.1.zip".into(),
+            content_type: "application/zip".into(),
+            ..Default::default()
+        }];
+        let mut meta = build_meta("o/r", &GhRepo::default(), &[]);
+        let mut files = release_files("o/r", &newest, None);
+        files.extend(release_files("o/r", &hotfix, None));
+        meta.files = files;
+
+        let picked = GitHubProvider
+            .pick(&meta, &sel(Flavor::Retail, Channel::Stable))
+            .expect("untagged assets install on retail");
+        assert_eq!(
+            picked.version, "1.2.0",
+            "GitHub pick offered {picked:?}: a later-dated hotfix on the 1.1 line outranked the newest release"
+        );
+    }
+
+    #[test]
+    fn i3_cross_provider_display_agrees_on_tag_style_version() {
+        // AF-IMP4 I-3: the same folder bound via GitHub (tag v1.4.9) and via
+        // Hub (tag 1.4.9, toc_version = interface number 11502) must display
+        // the SAME version — no cross-provider disagreement.
+        use crate::providers::hub::{build_files, HubRelease};
+        let mut rel = release_fixture();
+        rel.tag_name = "v1.4.9".into();
+        rel.published_at = Some("2026-11-01T10:00:00Z".into());
+        rel.assets = vec![GhAsset {
+            id: 1,
+            name: "Name-1.4.9.zip".into(),
+            content_type: "application/zip".into(),
+            ..Default::default()
+        }];
+        let gh = &release_files("o/r", &rel, None)[0];
+        let hub_release: HubRelease = serde_json::from_str(
+            r#"{"download_url":"https://hub.wowup.io/dl/9.zip","name":"x.zip",
+               "tag_name":"1.4.9","toc_version":"11502","game_type":"forever",
+               "prerelease":false,"published_at":"2026-11-01T00:00:00Z",
+               "game_versions":[{"game_type":"forever","interface":"11502"}]}"#,
+        )
+        .expect("hub release parses");
+        let hub = &build_files(&[hub_release])[0];
+        assert_eq!(
+            (gh.version.as_str(), hub.version.as_str()),
+            ("1.4.9", "1.4.9"),
+            "GitHub shows {:?} where Hub displays {:?}",
+            gh.version,
+            hub.version
+        );
+    }
+
+    #[test]
     fn draft_releases_produce_no_files_and_sorting() {
         let mut rel = release_fixture();
         rel.draft = true;
@@ -1111,14 +1217,20 @@ mod tests {
         assert_eq!(meta.external_id, "rusty-key/spoken-wow~quests-audio");
         let f = crate::types::pick_generic(&meta, &crate::types::FileSelect::from_cfg(&c.cfg))
             .expect("audio zip is untagged, installable");
-        assert_eq!(f.file_name, "SpokenQuestsAudioAll-2.5.0.zip", "files: {:?}", meta.files.iter().map(|x| &x.file_name).collect::<Vec<_>>());
+        assert_eq!(
+            f.file_name,
+            "SpokenQuestsAudioAll-2.5.0.zip",
+            "files: {:?}",
+            meta.files.iter().map(|x| &x.file_name).collect::<Vec<_>>()
+        );
         // core stream sees the core zip, not audio
         let metas = g
             .meta(&c, &["rusty-key/spoken-wow~spoken".to_string()])
             .await
             .expect("core meta");
         let meta = metas.into_iter().next().expect("one meta");
-        let f = crate::types::pick_generic(&meta, &crate::types::FileSelect::from_cfg(&c.cfg)).expect("core zip");
+        let f = crate::types::pick_generic(&meta, &crate::types::FileSelect::from_cfg(&c.cfg))
+            .expect("core zip");
         assert!(f.file_name.starts_with("Spoken-"), "got {}", f.file_name);
     }
 
@@ -1148,5 +1260,5 @@ mod tests {
         }
     }
 
-// ad-hoc debug: appended to github.rs tests by script
+    // ad-hoc debug: appended to github.rs tests by script
 }

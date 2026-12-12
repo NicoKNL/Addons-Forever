@@ -1,2 +1,5 @@
 [toolchain]
-channel = "stable"
+# Pinned concrete stable (AF-IMP-2): release builds, CI, and local
+# development run the same compiler. egui 0.37 sets the floor at 1.95.
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

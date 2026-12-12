@@ -23,6 +23,7 @@ is refused before it leaves the process:
 | `api.tukui.org`, `downloads.tukui.org` | Tukui addons |
 | `api.mmoui.com`, `cdn.wowinterface.com` | MMOUI / WoWInterface addons |
 | `hub.wowup.io` | WowUp Hub index (folder-name lookups, see below) |
+| `addons.wago.io` | Reserved: the Wago API key (`[network] wago_api_key`) is stored for a future Wago provider. No Wago provider module ships yet, so the app makes no request to this host and the key is never sent. |
 | hosts of zip URLs you add yourself | `zip URL` installs: the URL you type authorizes exactly that host |
 
 What the functional requests disclose:

@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Which World of Warcraft client the manager (and its file selection) targets.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+// AF-P3-c spec 4: `Ord` (declaration order, fieldless enum - deterministic)
+// so the worker can key its per-flavor store cache by `BTreeMap`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[derive(Default)]
 pub enum Flavor {
@@ -19,7 +21,6 @@ pub enum Flavor {
     Mists,
     Titan,
 }
-
 
 impl Flavor {
     pub const ALL: &'static [Flavor] = &[
@@ -74,7 +75,6 @@ impl Flavor {
         }
     }
 
-    /// CurseForge `gameVersionTypeId` (authoritative list: /v1/games/1/version-types).
     /// Map a dotted client version ("1.60.1", "5.5.4", "2.5.6") to its flavor.
     pub fn from_version(p: &str) -> Option<Flavor> {
         let mut parts = p.trim().split('.');
@@ -93,6 +93,7 @@ impl Flavor {
         })
     }
 
+    /// CurseForge `gameVersionTypeId` (authoritative list: /v1/games/1/version-types).
     pub fn curse_type_id(self) -> u32 {
         match self {
             Flavor::Forever => 88568,
@@ -194,18 +195,55 @@ pub fn default_client_version(flavor: Flavor) -> String {
     .to_string()
 }
 
-/// `"1.60.1" -> Some(16001)`. Accepts `major.minor` (patch 0).
+/// `"1.60.1" -> Some(16001)`. Accepts `major.minor` (patch 0). None on a
+/// non-numeric part; AF-IMP-1: also None on overflow (a huge `game_version`
+/// from a hand-edited ini used to panic the u32 math in debug builds).
+///
+/// AF-IMP4 I-2: the trailing client label is stripped FIRST
+/// ([`crate::util::strip_flavor_suffix`], the same rule `version_cmp` uses), so
+/// the labelled forms of a version — `1.60.1-forever`, `1.60.1_wotlk`,
+/// `1.60.1 (WoW Forever)`, and surrounding whitespace — all resolve to 16001.
+/// They used to return None, and `FileSelect::from_cfg_channel`
+/// (`types.rs`, `.unwrap_or(0)`) then silently dropped the game capability.
+/// The AF-IMP-1 checked-overflow math below is untouched: a non-numeric part
+/// (`1.60.1-beta.2`) and an overflowing one (`999999.99.99`) stay None.
 pub fn version_to_interface(v: &str) -> Option<u32> {
-    let mut parts = v.trim().split('.');
+    // `strip_flavor_suffix` trims, lowercases and drops the client label
+    let cleaned = crate::util::strip_flavor_suffix(v);
+    let mut parts = cleaned.split('.');
     let major: u32 = parts.next()?.parse().ok()?;
     let minor: u32 = parts.next().unwrap_or("0").parse().ok()?;
     let patch: u32 = parts.next().unwrap_or("0").parse().ok()?;
-    Some(major * 10000 + minor * 100 + patch)
+    major
+        .checked_mul(10000)?
+        .checked_add(minor.checked_mul(100)?)?
+        .checked_add(patch)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AF-IMP4 I-2 (AF-QA2 I-2): the ini `game_version` is a human field, and
+    /// published/labelled versions carry the client suffix (`1.60.1-forever`,
+    /// `1.60.1_wotlk`, `1.60.1 (WoW Forever)`). The raw `parts.parse()` rejected
+    /// the suffix, so `version_to_interface` returned None and
+    /// `FileSelect::from_cfg_channel` silently fell back to `unwrap_or(0)` —
+    /// the game capability was lost for that install.
+    #[test]
+    fn version_to_interface_accepts_flavor_suffixed_version() {
+        assert_eq!(version_to_interface("1.60.1-forever"), Some(16001));
+        assert_eq!(version_to_interface("1.60.1_wotlk"), Some(16001));
+        assert_eq!(version_to_interface("1.60.1 (WoW Forever)"), Some(16001));
+        // the plain and truncated forms keep working
+        assert_eq!(version_to_interface("1.60.1"), Some(16001));
+        assert_eq!(version_to_interface(" 1.60.1-forever "), Some(16001));
+        assert_eq!(version_to_interface("1.60-forever"), Some(16000));
+        // and a genuinely non-numeric version is still None (AF-IMP-1 overflow
+        // corpus in `interface_math` stays green)
+        assert_eq!(version_to_interface("garbage-forever"), None);
+        assert_eq!(version_to_interface("1.60.1-beta.2"), None);
+    }
 
     #[test]
     fn interface_math() {
@@ -215,12 +253,48 @@ mod tests {
         assert_eq!(version_to_interface("12.1.5"), Some(120105));
         assert_eq!(version_to_interface("1.60"), Some(16000));
         assert_eq!(version_to_interface("garbage"), None);
+        // AF-IMP-1: a hostile `game_version` must never overflow the u32 math
+        assert_eq!(
+            version_to_interface("999999.99.99"),
+            None,
+            "major*10000 overflows"
+        );
+        assert_eq!(
+            version_to_interface("429496.72.96"),
+            None,
+            "sum overflows u32"
+        );
+        assert_eq!(
+            version_to_interface("429497.0.0"),
+            None,
+            "major*10000 overflows u32"
+        );
+        assert_eq!(
+            version_to_interface("99999999999.1.1"),
+            None,
+            "part exceeds u32"
+        );
+        assert_eq!(
+            version_to_interface("429496.72.95"),
+            Some(u32::MAX),
+            "exactly at the cap"
+        );
+        assert_eq!(
+            version_to_interface("429496.72.94"),
+            Some(4294967294),
+            "just under the cap"
+        );
     }
 
     #[test]
     fn flavor_roundtrip() {
         for f in Flavor::ALL {
-            assert_eq!(Flavor::parse(f.as_str()), Some(*f), "roundtrip {}", f.as_str());
+            assert_eq!(
+                Flavor::parse(f.as_str()),
+                Some(*f),
+                "roundtrip {}",
+                f.as_str()
+            );
         }
         assert_eq!(Flavor::parse("camelot"), Some(Flavor::Forever));
         assert_eq!(Flavor::Forever.curse_type_id(), 88568);

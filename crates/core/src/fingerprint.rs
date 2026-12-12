@@ -93,10 +93,16 @@ mod sealed {
         let tocs: Vec<PathBuf> = entries
             .iter()
             .filter(|p| {
-                p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("toc")) == Some(true)
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("toc"))
+                    == Some(true)
             })
             .filter(|p| {
-                let stem = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let stem = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
                 let root = stem.split(['-', '_']).next().unwrap_or("");
                 root == folder_root
             })
@@ -105,7 +111,9 @@ mod sealed {
 
         // Bindings.xml is always part of the set
         if let Some(b) = entries.iter().find(|p| {
-            p.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("Bindings.xml")).unwrap_or(false)
+            p.file_name()
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case("Bindings.xml"))
+                .unwrap_or(false)
         }) {
             push(&mut seen, &mut out, b.clone());
         }
@@ -132,7 +140,11 @@ mod sealed {
         if !push(seen, out, path.to_path_buf()) {
             return Ok(()); // already visited
         }
-        let is_xml = path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("xml")).unwrap_or(false);
+        let is_xml = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("xml"))
+            .unwrap_or(false);
         if is_xml {
             let raw = std::fs::read(path)?;
             let text = toc::decode_text(&raw);
@@ -185,7 +197,9 @@ mod tests {
     #[test]
     fn folder_fingerprint_fixture() {
         // value computed by the independent python implementation over the same content
-        let dir = std::env::temp_dir().join(format!("fa-fp-{}", std::process::id())).join("Fixie");
+        let dir = std::env::temp_dir()
+            .join(format!("fa-fp-{}", std::process::id()))
+            .join("Fixie");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Libs")).unwrap();
         std::fs::write(

@@ -5,7 +5,7 @@ members = ["crates/core", "crates/gui"]
 [workspace.package]
 version = "0.3.11"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/Yoremto/Addons-Forever"
 

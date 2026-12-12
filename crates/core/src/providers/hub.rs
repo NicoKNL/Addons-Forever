@@ -126,6 +126,27 @@ pub(crate) struct HubRelease {
 pub(crate) struct HubGameVersion {
     #[serde(default)]
     pub game_type: Option<String>,
+    /// The interface number this release was built for (e.g. `16001`). The
+    /// live API and the test fixture send it as a **string**; numbers are
+    /// tolerated, non-numeric degrades to `None`. Capability metadata: kept
+    /// for capability use, never used as `RemoteFile::version` (AF-IMP4 I-3).
+    #[allow(dead_code)] // parsed and pinned by tests; the consumer is capability use
+    #[serde(default, deserialize_with = "de_opt_u32_loose")]
+    pub interface: Option<u32>,
+}
+
+/// Loose `u32` for flaky hub fields: string ("16001"), number, `null` and
+/// missing → `Some(n)`/`None`; anything non-numeric → `None` (never an error).
+fn de_opt_u32_loose<'de, D>(d: D) -> std::result::Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v {
+        serde_json::Value::String(s) => s.trim().parse::<u32>().ok(),
+        serde_json::Value::Number(n) => n.as_u64().and_then(|x| u32::try_from(x).ok()),
+        _ => None,
+    })
 }
 
 /// Live hub sends `addonFolders` as objects (`{folder_name, …}`); the older
@@ -314,6 +335,14 @@ pub fn name_similarity(a: &str, b: &str) -> f64 {
     inter as f64 / union as f64
 }
 
+/// Tag-style version (AF-IMP4 I-3): a dotted release version — `X.Y`/`X.Y.Z`
+/// with an optional leading `v` (the comparator vocabulary: `util::version_key`
+/// is digits-only, so a dotted version keys to ≥2 numeric components; a bare
+/// interface number like `11502` keys to one and is NOT tag-style).
+fn tag_style_version(v: &str) -> bool {
+    crate::util::version_key(v).len() >= 2
+}
+
 pub(crate) fn build_files(releases: &[HubRelease]) -> Vec<RemoteFile> {
     let mut files: Vec<RemoteFile> = Vec::new();
     for (idx, r) in releases.iter().enumerate() {
@@ -322,10 +351,21 @@ pub(crate) fn build_files(releases: &[HubRelease]) -> Vec<RemoteFile> {
         };
         let tag = nonempty(r.tag_name.as_ref());
         let toc = nonempty(r.toc_version.as_ref());
-        let version = toc
-            .or(tag.clone())
+        // AF-IMP4 I-3: `version` is user-visible and feeds version_cmp, so
+        // the TAG-STYLE version wins: (a) tag_name if tag-style, (b)
+        // toc_version if tag-style, (c) tag_name, (d) toc_version,
+        // (e) release-{idx}. The hub publishes interface numbers (e.g.
+        // 11502) as toc_version on GitHub-sourced addons; as a version they
+        // compare far above a dotted TOC version and fabricate a one-shot
+        // "update". The interface number stays in HubGameVersion::interface.
+        let file_id = tag.clone().unwrap_or_else(|| url.clone());
+        let version = tag
+            .clone()
+            .filter(|v| tag_style_version(v))
+            .or_else(|| toc.clone().filter(|v| tag_style_version(v)))
+            .or(tag)
+            .or(toc)
             .unwrap_or_else(|| format!("release-{idx}"));
-        let file_id = tag.unwrap_or_else(|| url.clone());
         let mut flavors: Vec<Flavor> = Vec::new();
         for gt in r
             .game_versions
@@ -429,30 +469,44 @@ impl Provider for HubProvider {
         ProviderKind::WowUpHub
     }
 
+    /// AF-PERF-c: per-id addon fetches run with bounded concurrency (4 in
+    /// flight, the `scan_concurrent` pattern), results in input order. The
+    /// serial per-id error isolation is unchanged: an unparseable id, a failed
+    /// request, or a response without an id is logged and skipped.
     async fn meta(&self, ctx: &AppCtx, ids: &[String]) -> Result<Vec<RemoteMeta>> {
         ctx.ensure_online()?;
-        let mut out = Vec::new();
-        for raw in ids {
-            let Some(id) = clean_id(raw) else {
-                warn!(target: "fa::hub", "skipping unparseable hub id {raw:?}");
-                continue;
-            };
-            let resp: HubSingleResp =
-                match net::get_json(&ctx.http, &format!("{HUB}/addons/{id}"), &[]).await {
-                    Ok(a) => a,
-                    Err(e) => {
-                        warn!(target: "fa::hub", "hub addon {id}: {e}");
-                        continue;
-                    }
+        let results = crate::providers::fanout_ids(ids, |raw| {
+            let http = ctx.http.clone();
+            async move {
+                let Some(id) = clean_id(&raw) else {
+                    warn!(target: "fa::hub", "skipping unparseable hub id {raw:?}");
+                    return Ok(None);
                 };
-            let addon = match resp {
-                HubSingleResp::Wrapped { addon } => addon,
-                HubSingleResp::Addon(a) => a,
-            };
-            match build_meta(&addon) {
-                Some(m) => out.push(m),
-                None => warn!(target: "fa::hub", "hub addon {id}: missing id in response"),
+                let resp: HubSingleResp =
+                    match net::get_json(&http, &format!("{HUB}/addons/{id}"), &[]).await {
+                        Ok(a) => a,
+                        Err(e) => {
+                            warn!(target: "fa::hub", "hub addon {id}: {e}");
+                            return Ok(None);
+                        }
+                    };
+                let addon = match resp {
+                    HubSingleResp::Wrapped { addon } => addon,
+                    HubSingleResp::Addon(a) => a,
+                };
+                match build_meta(&addon) {
+                    Some(m) => Ok(Some(m)),
+                    None => {
+                        warn!(target: "fa::hub", "hub addon {id}: missing id in response");
+                        Ok(None)
+                    }
+                }
             }
+        })
+        .await;
+        let mut out = Vec::new();
+        for r in results {
+            out.extend(r?);
         }
         Ok(out)
     }
@@ -663,7 +717,9 @@ mod tests {
         assert_eq!(meta.files[0].file_name, "ElvUI.zip"); // release.name (asset file name)
                                                           // ms-precision ISO ("…T05:19:48.000Z") parses
         assert!(meta.files[0].date.unwrap() > 1_793_000_000);
-        assert_eq!(meta.files[1].version, "12.0.1"); // toc_version preferred
+        // AF-IMP4 I-3: the tag-style tag ("v1.1" = X.Y) is preferred over
+        // toc_version; the old rule preferred toc unconditionally ("12.0.1").
+        assert_eq!(meta.files[1].version, "v1.1");
         assert_eq!(meta.files[1].flavors, vec![Flavor::Retail]); // game_type fallback, single
         assert_eq!(meta.files[1].file_name, "ElvUI-12.0.1.zip");
         assert!(meta.files[0].date.unwrap() > meta.files[1].date.unwrap());
@@ -672,6 +728,156 @@ mod tests {
         assert_eq!(addons[0].releases[0].addon_folders[0].name(), "ElvUI");
         assert_eq!(addons[0].releases[1].addon_folders[0].name(), "ElvUI_Core");
         assert_eq!(addons[0].releases[1].addon_folders[1].name(), "NotScanned");
+    }
+
+    #[test]
+    fn o1_hub_prefers_newest_version_over_newer_dated_hotfix() {
+        // AF-IMP4 O-1 matrix: releases 1.2.0 (published_at epoch 200) and a
+        // 1.1.1 hotfix on the old line (epoch 300) through the hub parse
+        // path. Provider::pick must return 1.2.0, not the later-dated hotfix.
+        let addon: HubAddon = serde_json::from_str(
+            r#"{"id":501,"repository_name":"X","releases":[
+                {"download_url":"https://hub.wowup.io/dl/a.zip","name":"x-1.2.0.zip",
+                 "tag_name":"1.2.0","toc_version":"1.2.0","game_type":"forever",
+                 "prerelease":false,"published_at":"1970-01-01T00:03:20Z"},
+                {"download_url":"https://hub.wowup.io/dl/b.zip","name":"x-1.1.1.zip",
+                 "tag_name":"1.1.1","toc_version":"1.1.1","game_type":"forever",
+                 "prerelease":false,"published_at":"1970-01-01T00:05:00Z"}
+            ]}"#,
+        )
+        .expect("hub addon parses");
+        let meta = build_meta(&addon).expect("meta");
+        assert_eq!(meta.files.len(), 2);
+        assert_eq!(
+            meta.files[0].version, "1.1.1",
+            "files sort newest date first"
+        );
+
+        let picked = HubProvider
+            .pick(&meta, &test_sel())
+            .expect("a Forever file");
+        assert_eq!(
+            picked.version, "1.2.0",
+            "Hub pick offered {picked:?}: the later-dated 1.1.1 hotfix outranked the newest release"
+        );
+    }
+
+    #[test]
+    fn i3_hub_prefers_tag_style_version_over_interface_number() {
+        // AF-IMP4 I-3: the hub publishes interface numbers (11502) as
+        // `toc_version`/`interface` next to real tags (1.4.9) on GitHub-source
+        // addons. `version` must carry the TAG-STYLE version, not the bare
+        // interface number — 11502 next to a 1.4.9 TOC compares as a huge
+        // upgrade.
+        let addon: HubAddon = serde_json::from_str(
+            r#"{"id":601,"repository_name":"X","releases":[
+                {"download_url":"https://hub.wowup.io/dl/1.zip","name":"x.zip",
+                 "tag_name":"1.4.9","toc_version":"11502","game_type":"forever",
+                 "prerelease":false,"published_at":"2026-11-01T00:00:00Z",
+                 "game_versions":[{"game_type":"forever","interface":"11502"}]}
+            ]}"#,
+        )
+        .expect("hub addon parses");
+        let meta = build_meta(&addon).expect("meta");
+        assert_eq!(meta.files.len(), 1);
+        assert_eq!(
+            meta.files[0].version, "1.4.9",
+            "the tag-style release version must win over the interface number (version {:?})",
+            meta.files[0].version
+        );
+        assert_eq!(
+            meta.files[0].file_id, "1.4.9",
+            "file_id stays tag_name-based"
+        );
+        assert_eq!(
+            addon.releases[0].game_versions[0].interface,
+            Some(11502),
+            "the interface number is parsed into its own field (string form), not dropped"
+        );
+    }
+
+    #[test]
+    fn i3_hub_interface_number_only_falls_back_to_it() {
+        // AF-IMP4 I-3, documented fallback: with NO tag-style version
+        // anywhere (no tag, toc is a bare interface number) the interface
+        // number is all the provider publishes, so it stays the version —
+        // and the already-installed file never re-offers an upgrade (the
+        // same file id short-circuits; no version-shaped upgrade loop).
+        let addon: HubAddon = serde_json::from_str(
+            r#"{"id":602,"repository_name":"X","releases":[
+                {"download_url":"https://hub.wowup.io/dl/2.zip","name":"x.zip",
+                 "toc_version":"16001","game_type":"forever",
+                 "prerelease":false,"published_at":"2026-11-01T00:00:00Z",
+                 "game_versions":[{"game_type":"forever","interface":"16001"}]}
+            ]}"#,
+        )
+        .expect("hub addon parses");
+        let meta = build_meta(&addon).expect("meta");
+        assert_eq!(
+            meta.files[0].version, "16001",
+            "fallback (e) keeps the interface number"
+        );
+        assert_eq!(
+            addon.releases[0].game_versions[0].interface,
+            Some(16001),
+            "the interface number is parsed into its own field (string form), not dropped"
+        );
+        let f = &meta.files[0];
+        assert!(!crate::engine::update::is_update(
+            Some(f.file_id.as_str()),
+            Some("1.0.0"),
+            &f.file_id,
+            &f.version,
+            f.date,
+        ));
+    }
+
+    #[test]
+    fn i3_hub_interface_number_never_fabricates_update() {
+        // AF-IMP4 I-3: a Hub-bound addon with a 1.4.9 TOC and a release
+        // tagged 1.4.9 (toc_version = interface number) shows NO update.
+        // Base tree: version = "11502" → version_cmp 1.4.9 < 11502 → the
+        // bogus one-shot "update" badge appears.
+        let addon: HubAddon = serde_json::from_str(
+            r#"{"id":603,"repository_name":"X","releases":[
+                {"download_url":"https://hub.wowup.io/dl/3.zip","name":"x.zip",
+                 "tag_name":"1.4.9","toc_version":"11502","game_type":"forever",
+                 "prerelease":false,"published_at":"2026-11-01T00:00:00Z",
+                 "game_versions":[{"game_type":"forever","interface":"11502"}]}
+            ]}"#,
+        )
+        .expect("hub addon parses");
+        let meta = build_meta(&addon).expect("meta");
+        let f = &meta.files[0];
+        assert!(
+            !crate::engine::update::is_update(None, Some("1.4.9"), &f.file_id, &f.version, f.date),
+            "the interface number {:?} fabricated a one-shot update over the installed 1.4.9",
+            f.version
+        );
+    }
+
+    #[test]
+    fn hub_interface_number_parse() {
+        // AF-IMP4 I-3: game_versions[].interface arrives as a string on the
+        // live API (and in the search fixture); numbers are tolerated,
+        // non-numeric degrades to None, missing is None — never a parse error.
+        let release: HubRelease = serde_json::from_str(
+            r#"{"game_versions":[
+                {"game_type":"forever","interface":"16001"},
+                {"game_type":"retail","interface":120105},
+                {"game_type":"forever","interface":"n/a"},
+                {"game_type":"forever"}
+            ]}"#,
+        )
+        .expect("release parses");
+        assert_eq!(release.game_versions[0].interface, Some(16001));
+        assert_eq!(release.game_versions[1].interface, Some(120105));
+        assert_eq!(release.game_versions[2].interface, None);
+        assert_eq!(release.game_versions[3].interface, None);
+        // null tolerated (hub fields are flaky)
+        let release: HubRelease =
+            serde_json::from_str(r#"{"game_versions":[{"interface":null}]}"#).expect("null ok");
+        assert_eq!(release.game_versions[0].interface, None);
     }
 
     #[test]
@@ -785,6 +991,24 @@ mod tests {
             cfg: std::sync::Arc::new(crate::config::AppConfig::default()),
             app_version: "test",
         }
+    }
+
+    /// AF-IMP-1: the AF-PERF-c batched per-id meta loop is gated by
+    /// `[network] offline` (zero requests, no socket).
+    #[tokio::test]
+    async fn meta_offline_gate() {
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.network.offline = true;
+        let off = AppCtx {
+            http: net::build_client("addons-forever-test"),
+            cfg: std::sync::Arc::new(cfg),
+            app_version: "test",
+        };
+        let e = HubProvider
+            .meta(&off, &["123".into(), "456".into()])
+            .await
+            .expect_err("offline meta must be rejected");
+        assert!(e.to_string().contains("offline"), "{e}");
     }
 
     fn test_sel() -> FileSelect {

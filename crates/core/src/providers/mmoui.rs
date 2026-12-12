@@ -792,4 +792,45 @@ mod tests {
             "no search endpoint"
         );
     }
+
+    #[test]
+    fn o1_mmoui_prefers_newest_version_over_newer_dated_hotfix() {
+        // AF-IMP4 O-1 matrix: two v4 records for one addon — version 1.2.0
+        // lastUpdate 200 (s), hotfix 1.1.1 lastUpdate 300 — through the real
+        // v4 parse path. The pick must return 1.2.0.
+        let body: Value = serde_json::from_str(
+            r#"[
+              {"id":701,"title":"X","author":"a","version":"1.2.0",
+               "downloadUri":"https://cdn.wowinterface.com/downloads/getfile.php?id=701",
+               "lastUpdate":200,"checksum":"aa","fileName":"x-1.2.0.zip","downloads":1},
+              {"id":702,"title":"X","author":"a","version":"1.1.1",
+               "downloadUri":"https://cdn.wowinterface.com/downloads/getfile.php?id=702",
+               "lastUpdate":300,"checksum":"bb","fileName":"x-1.1.1.zip","downloads":1}
+            ]"#,
+        )
+        .unwrap();
+        let recs = parse_v4(&body);
+        assert_eq!(recs.len(), 2);
+        let mut metas: Vec<RemoteMeta> = recs.iter().filter_map(v4_meta).collect();
+        assert_eq!(metas.len(), 2);
+        let mut meta = metas.remove(0);
+        meta.files.extend(metas.into_iter().flat_map(|m| m.files));
+        assert_eq!(meta.files[1].date, Some(300), "unix seconds parsed");
+
+        let picked = MmouiProvider::new()
+            .pick(
+                &meta,
+                &FileSelect {
+                    flavor: crate::flavor::Flavor::Forever,
+                    interface: 16001,
+                    version: "1.60.1".into(),
+                    channel: crate::types::Channel::Stable,
+                },
+            )
+            .expect("untagged wowinterface files are compatible-any");
+        assert_eq!(
+            picked.version, "1.2.0",
+            "WoWInterface pick offered {picked:?}: the later-dated 1.1.1 record outranked the newest version"
+        );
+    }
 }

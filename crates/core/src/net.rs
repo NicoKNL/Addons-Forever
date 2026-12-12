@@ -30,10 +30,6 @@ pub const ALLOWED_HOSTS: &[&str] = &[
     "addons.wago.io",
 ];
 
-/// Largest initial allocation the downloader will ever reserve (the real
-/// bound is enforced per received byte while streaming).
-const MAX_ALLOC_PREFLIGHT: u64 = 4 * 1024 * 1024 * 1024;
-
 pub fn host_allowed(url: &str) -> bool {
     let Some(host) = https_host(url) else {
         return false;
@@ -159,10 +155,15 @@ pub async fn get_json<T: DeserializeOwned>(
     Ok(resp.json::<T>().await?)
 }
 
-/// Stream a download to disk with progress callbacks (bytes, total).
+/// Stream a download to `dest` with progress callbacks (bytes, total),
+/// returning the number of bytes written.
 /// `max_bytes`, when set, is enforced while streaming: the transfer aborts as
 /// soon as more than that many bytes have been received, so the cap is a real
 /// bound and not a post-hoc check.
+/// AF-IMP-2: chunks are appended to `dest` as they arrive; the old code
+/// buffered the whole body in RAM and *then* wrote the same bytes to disk, so
+/// a large archive cost its full size twice and left a second copy path. An
+/// aborted transfer removes its partial file.
 pub async fn download_to(
     client: &reqwest::Client,
     url: &str,
@@ -171,15 +172,8 @@ pub async fn download_to(
     extra_hosts: &[String],
     max_bytes: Option<u64>,
     on_progress: &mut (dyn FnMut(u64, Option<u64>) + Send),
-) -> Result<Vec<u8>> {
+) -> Result<u64> {
     ensure_allowed(url, extra_hosts)?;
-    if let Some(size) = max_bytes {
-        // a huge declared Content-Length must not drive a huge reservation
-        // before a single body byte arrives
-        if size > MAX_ALLOC_PREFLIGHT {
-            return Err(Error::provider("http", format!("{url}: declared size {size} exceeds the limit")));
-        }
-    }
     let mut req = client.get(url);
     for (k, v) in headers {
         req = req.header(k.as_str(), v.as_str());
@@ -192,31 +186,50 @@ pub async fn download_to(
     let total = resp.content_length();
     if let (Some(cap), Some(t)) = (max_bytes, total) {
         if t > cap {
-            return Err(Error::provider("http", format!("{url}: content length {t} exceeds the {cap} byte cap")));
+            return Err(Error::provider(
+                "http",
+                format!("{url}: content length {t} exceeds the {cap} byte cap"),
+            ));
         }
     }
-    // never reserve remote-supplied capacity beyond a modest floor
-    let mut buf = Vec::with_capacity(total.unwrap_or(0).min(4 * 1024 * 1024) as usize);
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    use tokio::io::AsyncWriteExt;
+    let mut file = tokio::fs::File::create(dest).await?;
     let stream = resp.bytes_stream();
     use futures::StreamExt;
     let mut last_report = std::time::Instant::now();
+    let mut written: u64 = 0;
     futures::pin_mut!(stream);
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        buf.extend_from_slice(&chunk);
-        if let Some(cap) = max_bytes {
-            if buf.len() as u64 > cap {
-                return Err(Error::provider("http", format!("{url}: exceeded the {cap} byte cap during transfer")));
+    let streamed: Result<()> = async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            written += chunk.len() as u64;
+            if let Some(cap) = max_bytes {
+                if written > cap {
+                    return Err(Error::provider(
+                        "http",
+                        format!("{url}: exceeded the {cap} byte cap during transfer"),
+                    ));
+                }
+            }
+            file.write_all(&chunk).await?;
+            if last_report.elapsed() >= Duration::from_millis(200) {
+                on_progress(written, total);
+                last_report = std::time::Instant::now();
             }
         }
-        if last_report.elapsed() >= Duration::from_millis(200) {
-            on_progress(buf.len() as u64, total);
-            last_report = std::time::Instant::now();
-        }
+        file.flush().await?;
+        Ok(())
     }
-    on_progress(buf.len() as u64, total);
-    tokio::fs::write(dest, &buf).await?;
-    Ok(buf)
+    .await;
+    if let Err(e) = streamed {
+        let _ = tokio::fs::remove_file(dest).await;
+        return Err(e);
+    }
+    on_progress(written, total);
+    Ok(written)
 }
 
 #[cfg(test)]
@@ -226,7 +239,9 @@ mod tests {
     #[test]
     fn allowlist() {
         assert!(host_allowed("https://api.curseforge.com/v1/mods/1"));
-        assert!(host_allowed("https://edge.forgecdn.net/files/9299/959/x.zip"));
+        assert!(host_allowed(
+            "https://edge.forgecdn.net/files/9299/959/x.zip"
+        ));
         assert!(host_allowed("https://api.github.com/repos/a/b"));
         assert!(!host_allowed("https://evil.com/x"));
         assert!(!host_allowed("http://api.curseforge.com/v1")); // no plaintext

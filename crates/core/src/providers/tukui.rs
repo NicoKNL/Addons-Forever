@@ -584,10 +584,12 @@ mod tests {
         );
 
         // the bundle root carries the TOC id; its sibling directories come from the API
-        let folders = [folder("ElvUI", Some("-2"), &[]),
+        let folders = [
+            folder("ElvUI", Some("-2"), &[]),
             folder("ElvUI_Libraries", None, &[]),
             folder("ElvUI_Options", None, &[]),
-            folder("OtherAddon", Some("-1"), &[])];
+            folder("OtherAddon", Some("-1"), &[]),
+        ];
         let scanned: HashSet<String> = folders
             .iter()
             .map(|f| f.name.to_ascii_lowercase())
@@ -606,7 +608,7 @@ mod tests {
         assert_eq!(names, vec!["Custom", "ElvUI"]);
 
         // a folder claiming a non-listed id is skipped by scan()
-        assert!(by_id.get("-999").is_none());
+        assert!(!by_id.contains_key("-999"));
 
         // meta() of the record (fresh token) is the same shape as meta() output
         let meta = remote_meta(&a);
@@ -738,5 +740,44 @@ mod tests {
             .expect("search ok");
         assert!(page.items.iter().any(|i| i.external_id == "elvui"));
         assert!(net::host_allowed(LIST_URL));
+    }
+
+    #[test]
+    fn o1_tukui_prefers_newest_version_over_newer_dated_hotfix() {
+        // AF-IMP4 O-1 matrix: the list API serves one record per release line
+        // (version + lastUpdate). 1.1.1 dated 300 must not outrank 1.2.0
+        // dated 200 through the real parse path (`Vec<TukuiAddon>` -> files).
+        let list: Vec<TukuiAddon> = serde_json::from_str(
+            r#"[
+              {"id":101,"slug":"foo","name":"Foo","version":"1.2.0",
+               "url":"https://api.tukui.org/v1/download/foo/tok120",
+               "patch":["1.60.1"],"last_update":200},
+              {"id":102,"slug":"foo","name":"Foo","version":"1.1.1",
+               "url":"https://api.tukui.org/v1/download/foo/tok111",
+               "patch":["1.60.1"],"last_update":300}
+            ]"#,
+        )
+        .expect("list parses");
+        assert_eq!(list.len(), 2);
+        let mut meta = remote_meta(&list[0]);
+        meta.files = list.iter().map(remote_file).collect();
+        assert_eq!(meta.files.len(), 2);
+        assert_eq!(meta.files[1].date, Some(300), "epoch date parsed");
+
+        let picked = TukuiProvider::new()
+            .pick(
+                &meta,
+                &FileSelect {
+                    flavor: Flavor::Forever,
+                    interface: 16001,
+                    version: "1.60.1".into(),
+                    channel: Channel::Stable,
+                },
+            )
+            .expect("a Forever-patched file");
+        assert_eq!(
+            picked.version, "1.2.0",
+            "Tukui pick offered {picked:?}: the later-dated 1.1.1 line outranked the newest version"
+        );
     }
 }

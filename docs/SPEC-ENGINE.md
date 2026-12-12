@@ -27,6 +27,13 @@ pub fn apply_scan_report(store: &mut StateStore, report: &ScanReport, cfg: &AppC
   Unclaimed folders → AddonState{provider: Zip, external_id: "local:<folder>"} marked
   manual=true, auto_update=false, name from TOC title.
   Folders no longer present on disk (from managed states) → drop from store.
+- apply_scan_report re-evaluates every CARRIED `pending_update` against the state
+  it just read from disk (AF-IMP4 I-5): keep the badge iff
+  `update::is_update(installed_file_id, installed_version, badge)` still says so,
+  clear it (debug log) otherwise. A manual on-disk update + Scan — not Check —
+  used to leave a row offering "Update" for the version it now has, until the
+  next Check. A row the scan read no `installed_version` for keeps its badge
+  (nothing to judge against).
 
 ## install.rs — download / extract / apply (backup + rollback)
 
@@ -71,11 +78,37 @@ pub fn auto_update_targets(store: &StateStore, updates: &[UpdateInfo]) -> Vec<Up
   state.cached_remote (+cached_at). Pick file via provider.pick(meta, sel_with_channel).
   Update when: no installed_file_id, OR target.file_id != installed_file_id AND
   version_is_newer(target.version, installed) (also flag when file_id differs and
-  versions incomparable — date newer). Set state.pending_update.
+  versions incomparable — date newer). Set state.pending_update. The rule is
+  `update::is_update(installed_file_id, installed_version, target_file_id,
+  target_version, target_date)`, the single definition of "is this candidate an
+  update", shared with the scan's stale-badge re-evaluation (AF-IMP4 I-5) so the
+  two cannot drift.
+- Version comparator (`util::version_cmp` / `version_parts`): ordering lives ONLY
+  in the leading dotted numeric core — the maximal leading run of
+  `digits[letter-suffix]` groups joined by `.`; the FIRST group may carry a
+  leading letter tag (`v1.2.3`, a product word). A letter suffix on a core
+  number orders (`1.0.0d` > `1.0.0c`). The first non-`.` separator (`-`, `_`,
+  space, `+`) closes the core and everything after it is a qualifier carrying
+  NO ordering (the documented rule): `1.0.0-rc1` == `1.0.0` ==
+  `1.60.28-2-g6eb1eac` (prerelease/git-describe/file-name tails fabricate no
+  update and mask no supersede; AF-FIX V-1). Flavor suffixes (`-forever`,
+  `-wotlk`, …) are stripped before comparing. The result is a total preorder
+  (reflexive, antisymmetric, transitive) — property-tested over a corpus that
+  covers every qualifier class.
+- Two key forms share that semantics (AF-IMP4 O-2 / I-1): `util::version_key`
+  is the loose digits-only key (`[1, 60, 1]`) — a digit run too long for `u64`
+  SATURATES at `u64::MAX` in place, it is never dropped, because a dropped token
+  shifts every later one and makes `1.<21 digits>.2` collide with `1.2`.
+  `util::version_sort_key` is the packed form of `version_parts` —
+  `[n0, tag0, n1, tag1, …]` with each letter tag lowercased into a `u64` and the
+  neutral `(0, "")` padding trimmed — so a `Vec<u64>` compare IS `version_cmp`
+  (letter tags included, `v1.0.0` == `1.0.0`), at one allocation per row: the
+  GUI's cached per-row sort key (tabs.rs `addon_sort_key`), where the lowercased
+  raw string stays as the final tiebreak.
 - apply_updates: sequential (concurrency 1 is fine, avoids zip storms), calls
   install::install, on success updates state (installed_file_id, installed_version,
-  folders from outcome), on failure records and continues. Prune backup dir keeping last
-  3 snapshots when !cfg.updates.keep_backups → keep 1.
+  folders, size_bytes from outcome), on failure records and continues. Prune backup dir
+  keeping last 3 snapshots when cfg.updates.keep_backups, else 0 (all removed).
 - auto_update_targets: updates for addons with auto_update && !ignored.
 - Scheduler helper: `pub fn seconds_until_next_check(last: Option<i64>, interval_min: u32) -> Duration`.
 

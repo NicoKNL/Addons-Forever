@@ -31,8 +31,6 @@ const BASE: &str = "https://api.curseforge.com";
 const FILES_PAGE_SIZE: u32 = 50;
 /// File pages fetched per meta() call (spec cap).
 const FILES_MAX_PAGES: u32 = 4;
-/// Download URLs resolved per call (one request each) — newest files first.
-const DOWNLOAD_URL_CAP: usize = 10;
 /// Mod ids per `POST /v1/mods` batch call.
 const MODS_BATCH: usize = 50;
 
@@ -464,7 +462,9 @@ fn key_header(ctx: &AppCtx) -> Vec<(String, String)> {
 /// query typed with them returns nothing (live: "move 'em all" -> 0 results,
 /// "move em all" -> finds "Move 'em All"). Search with the word separators.
 fn sanitize_search(q: &str) -> String {
-    const QUOTES: [char; 8] = ['\'', '\u{2018}', '\u{2019}', '\u{201B}', '`', '\"', '\u{201C}', '\u{201D}'];
+    const QUOTES: [char; 8] = [
+        '\'', '\u{2018}', '\u{2019}', '\u{201B}', '`', '\"', '\u{201C}', '\u{201D}',
+    ];
     let cleaned: String = q
         .chars()
         .map(|c| if QUOTES.contains(&c) { ' ' } else { c })
@@ -502,11 +502,14 @@ async fn get<T: DeserializeOwned>(ctx: &AppCtx, url: &str) -> Result<T> {
 pub async fn resolve_slug(ctx: &AppCtx, slug: &str) -> Result<Option<String>> {
     let u = url(
         "/v1/mods/search",
-        &[("gameId", "1".into()), ("slug", slug.into()), ("pageSize", "1".into())],
+        &[
+            ("gameId", "1".into()),
+            ("slug", slug.into()),
+            ("pageSize", "1".into()),
+        ],
     )?;
     let v: Value = get(ctx, &u).await?;
-    Ok(v
-        .get("data")
+    Ok(v.get("data")
         .and_then(|d| d.as_array())
         .and_then(|a| a.first())
         .and_then(|m| m.get("id"))
@@ -564,7 +567,7 @@ fn remote_file(ctx: &AppCtx, m: &Mod, f: &CurseFile) -> RemoteFile {
             flavor_of_type_id(g.game_version_type_id)
                 // Curse sends version strings with type ids for live clients
                 // and omits the id for some legacy feeds; map the version
-            .or_else(|| Flavor::from_version(&g.game_version))
+                .or_else(|| Flavor::from_version(&g.game_version))
         })
         .collect();
     flavors.sort_by_key(|f| {
@@ -666,28 +669,18 @@ fn normalize_files(files: Vec<CurseFile>) -> Vec<CurseFile> {
     out
 }
 
-/// Fill in missing `downloadUrl` fields (one request each, capped, oldest first
-/// skipped: we resolve the newest files only — that is what installs use).
-async fn resolve_urls(ctx: &AppCtx, mod_id: &str, files: &mut [RemoteFile]) {
-    let mut budget = DOWNLOAD_URL_CAP;
-    for f in files.iter_mut() {
-        if !f.url.trim().is_empty() || budget == 0 {
-            continue;
-        }
-        budget -= 1;
-        let path = format!("/v1/mods/{mod_id}/files/{}/download-url", f.file_id);
-        match get::<Value>(ctx, &url(&path, &[]).unwrap_or_default()).await {
-            Ok(v) => {
-                if let Some(u) = v.get("data").and_then(as_string) {
-                    f.url = u;
-                }
-            }
-            Err(e) if is_not_found(&e) => {}
-            Err(e) => {
-                tracing::warn!("curse download-url {}/{}: {e}", mod_id, f.file_id);
-            }
-        }
-    }
+/// Resolve the download URL of ONE file (`GET .../files/{id}/download-url`).
+/// AF-PERF-c: this is the only place the endpoint is ever called, and the only
+/// caller is `resolve_download_url` — the install path, for the single file
+/// about to be downloaded. `meta()`/`scan()` never resolve: the files listing
+/// has no `downloadUrl` (the API hides it), so scan/check metas ship with an
+/// empty url and zero URL requests.
+async fn download_url(ctx: &AppCtx, mod_id: &str, file_id: &str) -> Result<String> {
+    let path = format!("/v1/mods/{mod_id}/files/{file_id}/download-url");
+    let v: Value = get(ctx, &url(&path, &[])?).await?;
+    v.get("data")
+        .and_then(as_string)
+        .ok_or_else(|| Error::provider(ProviderKind::Curse.label(), "empty download-url response"))
 }
 
 async fn files_for(ctx: &AppCtx, mod_id: &str, type_id: Option<u32>) -> Result<Vec<RemoteFile>> {
@@ -714,11 +707,11 @@ async fn files_for(ctx: &AppCtx, mod_id: &str, type_id: Option<u32>) -> Result<V
         return Box::pin(files_for(ctx, mod_id, None)).await;
     }
     let shell = Mod::default(); // no project record in the files response
-    let mut files: Vec<RemoteFile> = normalize_files(raw)
+    let files: Vec<RemoteFile> = normalize_files(raw)
         .into_iter()
         .map(|f| remote_file(ctx, &shell, &f))
         .collect();
-    resolve_urls(ctx, mod_id, &mut files).await;
+    // AF-PERF-c: no URL resolution here (it is lazy, at download time).
     Ok(files)
 }
 
@@ -812,38 +805,68 @@ impl Provider for CurseProvider {
         ProviderKind::Curse
     }
 
+    /// AF-PERF-c lazy download URL: a cached Curse file carries no `url` (the
+    /// listing omits `downloadUrl`), so the installer resolves exactly the one
+    /// file it is about to download. A file that already has a url (fingerprint
+    /// matches publish `downloadUrl` inline) costs zero requests.
+    async fn resolve_download_url(
+        &self,
+        ctx: &AppCtx,
+        meta: &RemoteMeta,
+        file: &RemoteFile,
+    ) -> Result<String> {
+        ctx.ensure_online()?;
+        if !file.url.trim().is_empty() {
+            return Ok(file.url.clone());
+        }
+        download_url(ctx, meta.external_id.trim(), &file.file_id).await
+    }
+
+    /// AF-PERF-c: per-id project fetches run with bounded concurrency (4 in
+    /// flight, the `scan_concurrent` pattern), results in input order. The
+    /// serial semantics are preserved per id: an unknown id (404) is skipped,
+    /// the first hard error aborts the batch, files ship with no resolved
+    /// download URL (lazy: `resolve_download_url`, ~2 requests/project).
     async fn meta(&self, ctx: &AppCtx, ids: &[String]) -> Result<Vec<RemoteMeta>> {
         ctx.ensure_online()?;
-        let mut out = Vec::new();
-        for raw in ids {
-            let id = raw.trim();
-            if id.is_empty() {
-                continue;
-            }
-            let path = format!("/v1/mods/{id}");
-            let resp: ModResp = match get(ctx, &url(&path, &[])?).await {
-                Ok(r) => r,
-                Err(e) if is_not_found(&e) => continue, // unknown id: skipped
-                Err(e) => return Err(e),
-            };
-            let m = resp.data;
-            if m.id == 0 {
-                continue;
-            }
-            let type_id = ctx.cfg.app.flavor.curse_type_id();
-            let mut files = match files_for(ctx, id, Some(type_id)).await {
-                Ok(f) => f,
-                Err(e) if is_not_found(&e) => Vec::new(),
-                Err(e) => return Err(e),
-            };
-            // re-attach the project record (slug for changelog urls, name)
-            for f in files.iter_mut() {
-                if f.changelog_url.is_none() {
-                    f.changelog_url = non_empty(&m.slug)
-                        .map(|s| format!("https://www.curseforge.com/wow/addons/{s}/changelog"));
+        let results = crate::providers::fanout_ids(ids, |raw| {
+            let ctx = ctx.clone();
+            async move {
+                let id = raw.trim().to_string();
+                if id.is_empty() {
+                    return Ok(None);
                 }
+                let path = format!("/v1/mods/{id}");
+                let resp: ModResp = match get(&ctx, &url(&path, &[])?).await {
+                    Ok(r) => r,
+                    Err(e) if is_not_found(&e) => return Ok(None), // unknown id: skipped
+                    Err(e) => return Err(e),
+                };
+                let m = resp.data;
+                if m.id == 0 {
+                    return Ok(None);
+                }
+                let type_id = ctx.cfg.app.flavor.curse_type_id();
+                let mut files = match files_for(&ctx, &id, Some(type_id)).await {
+                    Ok(f) => f,
+                    Err(e) if is_not_found(&e) => Vec::new(),
+                    Err(e) => return Err(e),
+                };
+                // re-attach the project record (slug for changelog urls, name)
+                for f in files.iter_mut() {
+                    if f.changelog_url.is_none() {
+                        f.changelog_url = non_empty(&m.slug).map(|s| {
+                            format!("https://www.curseforge.com/wow/addons/{s}/changelog")
+                        });
+                    }
+                }
+                Ok(Some(meta_shell(&m, files)))
             }
-            out.push(meta_shell(&m, files));
+        })
+        .await;
+        let mut out = Vec::new();
+        for r in results {
+            out.extend(r?);
         }
         Ok(out)
     }
@@ -881,12 +904,11 @@ impl Provider for CurseProvider {
                 }
                 let empty = Mod::default();
                 let shell = mods.get(&hit.mod_id).unwrap_or(&empty);
-                let mut files: Vec<RemoteFile> = normalize_files(hit.files)
+                let files: Vec<RemoteFile> = normalize_files(hit.files)
                     .into_iter()
                     .map(|f| remote_file(ctx, shell, &f))
                     .collect();
                 let id_str = hit.mod_id.to_string();
-                resolve_urls(ctx, &id_str, &mut files).await;
                 let meta = meta_shell(shell, files);
                 let installed_version = req
                     .folders
@@ -923,32 +945,52 @@ impl Provider for CurseProvider {
                     .push(f.name.clone());
             }
         }
+        // AF-PERF-c: the claims go through ONE batched `POST /v1/mods` per 50
+        // ids (the project record + `latestFiles` — the same shape the
+        // fingerprint path gets), not a serial per-id `meta()`. A TOC that
+        // names a project the API does not know resolves to nothing (skipped),
+        // exactly as the per-id loop's 404 skip.
+        let claim_ids: Vec<i64> = by_id
+            .keys()
+            .filter(|id| !out.iter().any(|m| m.external_id == **id))
+            .filter_map(|id| id.parse::<i64>().ok())
+            .collect();
+        let mods: HashMap<i64, Mod> = if claim_ids.is_empty() {
+            HashMap::new()
+        } else {
+            batch_mods(ctx, &claim_ids).await.unwrap_or_default()
+        };
         for (id, folders) in &by_id {
             if out.iter().any(|m| m.external_id == *id) {
                 continue;
             }
-            let metas = match self.meta(ctx, std::slice::from_ref(id)).await {
-                Ok(m) => m,
-                Err(e) if is_not_found(&e) => continue,
-                Err(e) => return Err(e),
+            let Ok(num) = id.parse::<i64>() else {
+                tracing::warn!("curse scan: non-numeric TOC project id {id:?}");
+                continue;
             };
-            for meta in metas {
-                let installed_version = req
-                    .folders
-                    .iter()
-                    .find(|f| folders.iter().any(|n| n.eq_ignore_ascii_case(&f.name)))
-                    .and_then(|f| f.toc.version.clone());
-                for n in folders {
-                    claimed.insert(n.to_ascii_lowercase());
-                }
-                out.push(ScanMatch {
-                    provider: ProviderKind::Curse,
-                    external_id: meta.external_id.clone(),
-                    folders: folders.clone(),
-                    meta,
-                    installed_version,
-                });
+            let Some(m) = mods.get(&num).filter(|m| m.id != 0) else {
+                continue;
+            };
+            let files: Vec<RemoteFile> = normalize_files(m.latest_files.clone())
+                .into_iter()
+                .map(|f| remote_file(ctx, m, &f))
+                .collect();
+            let meta = meta_shell(m, files);
+            let installed_version = req
+                .folders
+                .iter()
+                .find(|f| folders.iter().any(|n| n.eq_ignore_ascii_case(&f.name)))
+                .and_then(|f| f.toc.version.clone());
+            for n in folders {
+                claimed.insert(n.to_ascii_lowercase());
             }
+            out.push(ScanMatch {
+                provider: ProviderKind::Curse,
+                external_id: meta.external_id.clone(),
+                folders: folders.clone(),
+                meta,
+                installed_version,
+            });
         }
         Ok(out)
     }
@@ -1178,7 +1220,10 @@ mod tests {
             .collect();
         assert_eq!(files.len(), 1);
         assert!(files[0].flavors.is_empty(), "unmapped type ids drop out");
-        assert!(files[0].flavor_meta, "tagged by the API: not compatible-any");
+        assert!(
+            files[0].flavor_meta,
+            "tagged by the API: not compatible-any"
+        );
         let meta = meta_shell(&m.data, files);
         assert!(
             crate::types::pick_generic(&meta, &sel()).is_none(),
@@ -1252,6 +1297,45 @@ mod tests {
         )
         .expect("a Forever-compatible stable file");
         assert_eq!(picked.file_id, "9299959");
+    }
+
+    #[test]
+    fn o1_curse_prefers_newest_version_over_newer_dated_hotfix() {
+        // AF-IMP4 O-1 matrix: files 1.2.0 (pubDate epoch 200) and a hotfix
+        // 1.1.1 on the old line (epoch 300), parsed through the real files
+        // endpoint path. Provider::pick must return 1.2.0.
+        let c = ctx();
+        let m: ModResp = serde_json::from_str(MOD_JSON).expect("mod parses");
+        const TWO_LINES: &str = r#"{
+          "pagination":{"index":0,"pageSize":50,"resultCount":2,"totalCount":2},
+          "data":[
+            {"id":501,"modId":2382,"isAvailable":true,"displayName":"1.2.0",
+             "fileName":"X-1.2.0.zip","releaseType":1,
+             "fileDate":"1970-01-01T00:03:20.000Z",
+             "downloadUrl":"https://edge.forgecdn.net/files/5/1/X-1.2.0.zip",
+             "sortableGameVersions":[{"gameVersionTypeId":88568,"gameVersion":"1.60.1"}]},
+            {"id":502,"modId":2382,"isAvailable":true,"displayName":"1.1.1",
+             "fileName":"X-1.1.1.zip","releaseType":1,
+             "fileDate":"1970-01-01T00:05:00.000Z",
+             "downloadUrl":"https://edge.forgecdn.net/files/5/2/X-1.1.1.zip",
+             "sortableGameVersions":[{"gameVersionTypeId":88568,"gameVersion":"1.60.1"}]}
+          ]}"#;
+        let fr: FilesResp = serde_json::from_str(TWO_LINES).expect("files parse");
+        let files: Vec<RemoteFile> = normalize_files(fr.data)
+            .into_iter()
+            .map(|f| remote_file(&c, &m.data, &f))
+            .collect();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].file_id, "502", "feed order: newest date first");
+        let meta = meta_shell(&m.data, files);
+
+        let picked = CurseProvider
+            .pick(&meta, &sel())
+            .expect("a Forever-compatible stable file");
+        assert_eq!(
+            picked.version, "1.2.0",
+            "Curse pick offered {picked:?}: the later-dated 1.1.1 hotfix outranked the newest release"
+        );
     }
 
     const FP_JSON: &str = r#"{
@@ -1403,6 +1487,90 @@ mod tests {
             "GET https://api.curseforge.com/v1/mods/9 -> 404 Not Found: nope"
         )));
         assert!(!is_not_found(&Error::provider("CurseForge", "-> 500")));
+    }
+
+    /// AF-PERF-c: the mapping never resolves URLs — files from the listing
+    /// keep an empty url (the live API omits `downloadUrl`), and the lazy
+    /// seam is the only resolver. A file that DOES carry a url keeps it.
+    #[test]
+    fn files_ship_lazy_urls_from_the_listing() {
+        let c = ctx();
+        let fr: FilesResp = serde_json::from_str(FILES_JSON).expect("files parse");
+        let files: Vec<RemoteFile> = normalize_files(fr.data)
+            .into_iter()
+            .map(|f| remote_file(&c, &Mod::default(), &f))
+            .collect();
+        assert_eq!(
+            files[0].url, "https://edge.forgecdn.net/files/9456/619/BigWigs.zip",
+            "the inline downloadUrl is kept (zero requests)"
+        );
+        assert_eq!(
+            files[1].url, "",
+            "no downloadUrl => lazy: resolved at download"
+        );
+    }
+
+    /// AF-IMP-1 on the new lazy path: offline, the URL resolver refuses at the
+    /// gate (zero requests; a socket is never opened).
+    #[tokio::test]
+    async fn lazy_resolve_url_offline_gate() {
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.network.offline = true;
+        let off = AppCtx {
+            http: net::build_client("fa-test"),
+            cfg: std::sync::Arc::new(cfg),
+            app_version: "test",
+        };
+        let p = CurseProvider::new();
+        let c = ctx();
+        let m = meta_shell(&Mod::default(), Vec::new());
+        let f = RemoteFile {
+            file_id: "9".into(),
+            version: "1".into(),
+            channel: Channel::Stable,
+            file_name: "x.zip".into(),
+            url: String::new(),
+            headers: Default::default(),
+            flavors: vec![],
+            flavor_meta: false,
+            date: None,
+            size: None,
+            md5: None,
+            sha1: None,
+            changelog_url: None,
+        };
+        // a file that already carries its url is returned untouched (no request)
+        let mut with_url = f.clone();
+        with_url.url = "https://edge.forgecdn.net/files/1/2/x.zip".into();
+        assert_eq!(
+            p.resolve_download_url(&c, &m, &with_url).await.unwrap(),
+            "https://edge.forgecdn.net/files/1/2/x.zip"
+        );
+        // an unresolved file offline: the gate fires before any request
+        let e = p
+            .resolve_download_url(&off, &m, &f)
+            .await
+            .expect_err("offline must refuse the resolver");
+        assert!(e.to_string().contains("offline"), "{e}");
+    }
+
+    /// AF-IMP-1: the batched per-id meta loop is gated by `[network] offline`
+    /// (zero requests on every AF-PERF-c path).
+    #[tokio::test]
+    async fn meta_offline_gate() {
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.network.offline = true;
+        let off = AppCtx {
+            http: net::build_client("fa-test"),
+            cfg: std::sync::Arc::new(cfg),
+            app_version: "test",
+        };
+        let p = CurseProvider::new();
+        let e = p
+            .meta(&off, &["2382".into(), "7".into()])
+            .await
+            .expect_err("offline meta must be rejected");
+        assert!(e.to_string().contains("offline"), "{e}");
     }
 
     #[test]

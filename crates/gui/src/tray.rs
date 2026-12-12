@@ -29,7 +29,8 @@ mod imp {
             let icon = Icon::from_rgba(rgba, w, h).map_err(|e| e.to_string())?;
 
             let menu = Menu::new();
-            let item_show = MenuItem::new(format!("Open Addons Forever ({app_version})"), true, None);
+            let item_show =
+                MenuItem::new(format!("Open Addons Forever ({app_version})"), true, None);
             let item_check = MenuItem::new("Check for updates", true, None);
             let sep = PredefinedMenuItem::separator();
             let item_quit = MenuItem::new("Quit", true, None);
@@ -53,6 +54,12 @@ mod imp {
                 id_check: item_check.id().clone(),
                 id_quit: item_quit.id().clone(),
             })
+        }
+
+        /// AF-P3-b spec 6: tray mode announces itself - the tooltip changes
+        /// when the app is running in the tray and restores on show.
+        pub fn set_tooltip(&self, text: &str) {
+            let _ = self._tray.set_tooltip(Some(text));
         }
 
         pub fn pump(&self) -> TrayAction {
@@ -90,6 +97,7 @@ mod imp {
         pub fn setup(_app_version: &str) -> Result<Self, String> {
             Err("system tray is supported on Windows/macOS builds".into())
         }
+        pub fn set_tooltip(&self, _text: &str) {}
         pub fn pump(&self) -> super::TrayAction {
             super::TrayAction::None
         }

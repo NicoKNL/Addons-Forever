@@ -86,17 +86,26 @@ pub fn parse(content: &str) -> ParsedToc {
             "loadondemand" => t.load_on_demand = parse_bool(value),
             "optional" => t.optional = parse_bool(value),
             "dependencies" => {
-                t.dependencies = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+                t.dependencies = value
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
             }
             "savedvariables" => push_csv(&mut t.saved_vars, value),
             "savedvariablespercharacter" => push_csv(&mut t.saved_chars, value),
-            "x-curse-project-id" | "x-curse-embedded-mod-id" | "x-cursemprojectid" | "x-curse-projectid" => {
-                t.ids.curse = nonempty(value)
-            }
+            "x-curse-project-id"
+            | "x-curse-embedded-mod-id"
+            | "x-cursemprojectid"
+            | "x-curse-projectid" => t.ids.curse = nonempty(value),
             "x-wowi-id" | "x-wowinterface-id" => t.ids.wowi = nonempty(value),
             "x-tukui-projectid" => t.ids.tukui = nonempty(value),
             "x-tukui-projectfolders" => {
-                t.ids.tukui_folders = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+                t.ids.tukui_folders = value
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
             }
             "x-wago-id" => t.ids.wago = nonempty(value),
             "x-github" | "x-repo" | "x-source" => t.ids.github = nonempty(value),
@@ -217,7 +226,9 @@ pub fn xml_includes(content: &str) -> Vec<String> {
             (None, None) => break,
         };
         let tag_start = from + rel;
-        let Some(tag_end) = lower[tag_start..].find('>') else { break };
+        let Some(tag_end) = lower[tag_start..].find('>') else {
+            break;
+        };
         let tag = &lower[tag_start..tag_start + tag_end + 1];
         from = tag_start + tag_end + 1;
         if !tag.starts_with("<include") && !tag.starts_with("<script") {
@@ -249,8 +260,8 @@ fn after_file_attr(original: &str, tag_start: usize, tag_lower: &str) -> Option<
 
 /// All TOC file names known (flavor suffixes the client/fingerprint accept).
 pub const TOC_SUFFIXES: &[&str] = &[
-    "mainline", "standard", "forever", "camelot", "classic", "era", "vanilla", "tbc", "bcc", "wrath",
-    "wotlkc", "cata", "mists", "titan", "ptr", "beta",
+    "mainline", "standard", "forever", "camelot", "classic", "era", "vanilla", "tbc", "bcc",
+    "wrath", "wotlkc", "cata", "mists", "titan", "ptr", "beta",
 ];
 
 /// Find the TOC to trust for `flavor` inside an addon folder, by the client's
@@ -260,7 +271,11 @@ pub fn find_toc(dir: &Path, folder_name: &str, flavor: Flavor) -> Option<PathBuf
     let rd = std::fs::read_dir(dir).ok()?;
     for e in rd.flatten() {
         let p = e.path();
-        if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("toc")) != Some(true) {
+        if p.extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.eq_ignore_ascii_case("toc"))
+            != Some(true)
+        {
             continue;
         }
         candidates.push(p);
@@ -271,7 +286,10 @@ pub fn find_toc(dir: &Path, folder_name: &str, flavor: Flavor) -> Option<PathBuf
     let mut plain: Option<PathBuf> = None;
     let mut any: Option<PathBuf> = None;
     for p in &candidates {
-        let stem = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let stem = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
         let (root, suffix) = split_toc_stem(&stem);
         let root_ok = root == stem_root || stem_root.is_empty();
         any.get_or_insert_with(|| p.clone());
@@ -338,7 +356,6 @@ mod tests {
         assert_eq!(inc, vec!["Core.lua", "Sub\\Mod.xml", "Opt.lua"]);
     }
 
-
     #[test]
     fn xml_includes_rules() {
         let x = xml_includes(
@@ -356,8 +373,17 @@ mod tests {
 
     #[test]
     fn stem_split() {
-        assert_eq!(split_toc_stem("BigWigs_Forever"), ("bigwigs".into(), Some("forever".into())));
-        assert_eq!(split_toc_stem("Details"), ("details".into(), None::<String>));
-        assert_eq!(split_toc_stem("DBM-Core"), ("dbm-core".into(), None::<String>));
+        assert_eq!(
+            split_toc_stem("BigWigs_Forever"),
+            ("bigwigs".into(), Some("forever".into()))
+        );
+        assert_eq!(
+            split_toc_stem("Details"),
+            ("details".into(), None::<String>)
+        );
+        assert_eq!(
+            split_toc_stem("DBM-Core"),
+            ("dbm-core".into(), None::<String>)
+        );
     }
 }

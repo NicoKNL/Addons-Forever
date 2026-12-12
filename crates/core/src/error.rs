@@ -30,7 +30,10 @@ pub enum Error {
 
 impl Error {
     pub fn provider(provider: impl Into<String>, message: impl Into<String>) -> Self {
-        Error::Provider { provider: provider.into(), message: message.into() }
+        Error::Provider {
+            provider: provider.into(),
+            message: message.into(),
+        }
     }
 }
 
