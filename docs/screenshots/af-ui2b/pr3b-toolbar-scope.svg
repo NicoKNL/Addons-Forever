@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="330" font-family="system-ui, sans-serif" font-size="13">
+  <rect width="860" height="330" fill="#ffffff"/>
+  <text x="20" y="26" font-size="16" font-weight="bold">AF-PR3B item 3 — toolbar scope (top_bar_scope; every row = one tab, left = BEFORE, right = AFTER)</text>
+
+  <g font-size="10">
+    <text x="20" y="54" font-weight="bold">My Addons</text>
+    <rect x="110" y="40" width="730" height="20" fill="#eef4fa"/>
+    <rect x="114" y="43" width="46" height="14" fill="#cfe0f0"/><text x="120" y="53">Scan</text>
+    <rect x="166" y="43" width="92" height="14" fill="#cfe0f0"/><text x="172" y="53">Check updates</text>
+    <rect x="264" y="43" width="66" height="14" fill="#cfe0f0"/><text x="270" y="53">Update all</text>
+    <rect x="336" y="43" width="150" height="14" fill="#fff" stroke="#89a"/><text x="342" y="53" fill="#999">filter addons&#8230;</text>
+    <text x="640" y="53">flavor</text>
+
+    <text x="20" y="82" font-weight="bold">Discover</text>
+    <rect x="110" y="68" width="730" height="20" fill="#fdecec"/>
+    <rect x="114" y="71" width="46" height="14" fill="#f3b8b8"/><text x="120" y="81">Scan</text>
+    <rect x="166" y="71" width="92" height="14" fill="#f3b8b8"/><text x="172" y="81">Check updates</text>
+    <rect x="264" y="71" width="66" height="14" fill="#f3b8b8"/><text x="270" y="81">Update all</text>
+    <rect x="336" y="71" width="150" height="14" fill="#fff" stroke="#e88"/><text x="342" y="81" fill="#c66">filter addons&#8230;</text>
+    <text x="520" y="81" fill="#b00020">BEFORE: the whole toolbar on every tab</text>
+    <text x="640" y="81">flavor</text>
+    <rect x="110" y="68" width="730" height="20" fill="none" stroke="#b00020" stroke-dasharray="4 3"/>
+
+    <text x="20" y="110" font-weight="bold">Discover (after)</text>
+    <rect x="110" y="96" width="730" height="20" fill="#eaf7ee"/>
+    <text x="640" y="109" fill="#0a7a2f">AFTER: flavor/offline stay (window, not tab)</text>
+    <text x="640" y="110">flavor</text>
+
+    <text x="20" y="146" font-weight="bold">Any tab, job running</text>
+    <rect x="110" y="132" width="730" height="20" fill="#eaf7ee"/>
+    <circle cx="122" cy="142" r="5" fill="none" stroke="#0a7a2f" stroke-width="2"/>
+    <text x="134" y="146" fill="#0a7a2f">Checking 12 / 40</text>
+    <rect x="212" y="137" width="210" height="4" fill="#c9f2d4"/>
+    <rect x="430" y="135" width="40" height="14" fill="#fde3c8" stroke="#c60"/><text x="440" y="146">Stop</text>
+    <text x="640" y="146" fill="#0a7a2f">phase indicator + Stop: app-wide (AFUI-2) - scanning status is never lost on another tab</text>
+  </g>
+  <text x="20" y="192" font-size="11" fill="#444">top_bar_scope(tab, job_active) { job_buttons, filter } = tab == Addons; { phase, stop } = job_active (any tab).</text>
+  <text x="20" y="210" font-size="11" fill="#444">Ctrl+F now switches to My Addons and focuses the filter (the field lives on its tab). Gates:</text>
+  <text x="20" y="228" font-size="11" fill="#444">the_toolbar_row_lives_only_on_my_addons, the_phase_indicator_never_leaves_the_header (all 5 tabs x idle/running).</text>
+</svg>

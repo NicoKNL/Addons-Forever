@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="340" font-family="system-ui, sans-serif" font-size="13">
+  <rect width="900" height="340" fill="#ffffff"/>
+  <text x="20" y="26" font-size="16" font-weight="bold">AF-PR4 item 2 — the shipped README.html links to no file missing from the zip (gate: md2html check "links are payload-safe" + links_to_files_that_are_not_in_the_payload_are_removed)</text>
+
+  <text x="20" y="56" font-weight="bold">The release zip ships: addons-forever(.exe) · README.html · PRIVACY.html</text>
+
+  <!-- BEFORE -->
+  <text x="20" y="92" font-weight="bold" fill="#b00020">BEFORE (README.html anchors to files that are not in the payload)</text>
+  <g transform="translate(20,104)" font-size="11" font-family="ui-monospace, monospace">
+    <rect x="0" y="0" width="410" height="140" fill="#14161a" stroke="#2c313a"/>
+    <text x="12" y="24" fill="#7ab8ff">Release history: CHANGELOG.md &#8594;</text>
+    <text x="12" y="46" fill="#7ab8ff">see LICENSE &#183; PRIVACY.md &#183; THIRD-PARTY-NOTICES.md &#8594;</text>
+    <text x="12" y="68" fill="#7ab8ff">docs/KEYBOARD.md &#183; the Releases page &#8594;</text>
+    <text x="12" y="90" fill="#7ab8ff">![My Addons](docs/screenshots/addons.png) &#8594;</text>
+    <text x="12" y="120" fill="#e66060">broken in the zip: the files are not shipped</text>
+  </g>
+
+  <!-- AFTER -->
+  <text x="470" y="92" font-weight="bold" fill="#0a7a2f">AFTER (labels stay as text; anchors removed; shipped-page links retargeted)</text>
+  <g transform="translate(470,104)" font-size="11" font-family="ui-monospace, monospace">
+    <rect x="0" y="0" width="410" height="140" fill="#14161a" stroke="#2c313a"/>
+    <text x="12" y="24" fill="#e6e8eb">Release history: CHANGELOG.md</text>
+    <text x="12" y="46" fill="#e6e8eb">see LICENSE &#183; <tspan fill="#7ab8ff">PRIVACY.html</tspan> &#183; THIRD-PARTY-NOTICES.md</text>
+    <text x="12" y="68" fill="#e6e8eb">docs/KEYBOARD.md &#183; the Releases page</text>
+    <text x="12" y="90" fill="#e6e8eb">(the screenshot is dropped — no asset ships)</text>
+    <text x="12" y="120" fill="#41c463">the only anchors: PRIVACY.html + external https links</text>
+  </g>
+
+  <text x="20" y="278" font-size="11" fill="#444">Rule: absolute http(s)/mailto links and #anchors stay; relative links to README.md/PRIVACY.md retarget to the shipped .html;</text>
+  <text x="20" y="296" font-size="11" fill="#444">every other relative target is de-linked (words kept). md2html check now fails the build on any unshipped href.</text>
+</svg>

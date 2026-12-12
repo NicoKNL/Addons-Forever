@@ -695,6 +695,11 @@ impl<'a> Cli<'a> {
                         );
                     }
                 },
+                // AF-UI2-C1 (AFUI-1b): the CLI has no Stop - the cooperative
+                // cancel flag stays disarmed (headless parity with the GUI's
+                // apply pipeline, which now shares these seams).
+                &std::sync::atomic::AtomicBool::new(false),
+                &mut || {},
             )
             .await
             .map_err(|e| e.to_string())?

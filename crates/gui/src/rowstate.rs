@@ -22,6 +22,24 @@
 
 use std::collections::BTreeMap;
 
+/// AF-UI2-C2 (AFUI-13): the canonical in-progress vocabulary (INT-8 phase
+/// table, UX §3 startup map). The single mapping from internal phase keys to
+/// surface words; every render site goes through it.
+pub fn phase_label(phase: &str) -> String {
+    match phase {
+        "scanning" => "List addons",
+        "enriching" => "Identify sources",
+        "checking" => "Check updates",
+        "download" => "download",
+        "extract" => "extract",
+        "backup" => "backup",
+        "swapping" => "swapping",
+        "done" => "done",
+        other => other,
+    }
+    .to_string()
+}
+
 /// A Done badge fades out this many seconds after the success (spec 5:
 /// the 8s self-dismissing behavior is the right one for successes; it is
 /// explicitly NOT applied to failures).
@@ -46,6 +64,10 @@ pub enum RowStatus {
 }
 
 impl RowStatus {
+    // AF-UI2-C3 (AFUI-10): the apply banner's failure count text was
+    // replaced by the `Show n failed` action; the API stays (the row-state
+    // model is public, the sweep tests exercise it)
+    #[allow(dead_code)]
     pub fn is_failure(&self) -> bool {
         matches!(self, RowStatus::Failed { .. })
     }
@@ -107,6 +129,7 @@ impl RowStates {
     }
 
     /// Number of unacknowledged failures (drives the tab-level summary).
+    #[allow(dead_code)] // see `is_failure` (AFUI-10 replaced the count text)
     pub fn unacknowledged_failures(&self) -> usize {
         self.map
             .values()
@@ -194,23 +217,64 @@ pub struct ApplyReport {
     pub updated: usize,
     /// How many failed.
     pub failed: usize,
+    /// AF-UI2-C1 (AFUI-1b): the batch ended at a cooperative Stop boundary;
+    /// the remaining addons were not attempted.
+    pub stopped: bool,
 }
 
 impl ApplyReport {
     pub fn summary(&self) -> String {
-        if self.failed == 0 {
-            format!("Update all: {} addon(s) updated", self.updated)
+        if self.stopped {
+            // AF-UI2-C1 (AFUI-1b): honest stop language - a stopped batch is
+            // not "all done"; the counter shows how far the batch got.
+            format!(
+                "Update stopped: {} of {} installed",
+                self.updated.min(self.total),
+                self.total
+            )
+        } else if self.failed == 0 {
+            format!(
+                "Update all: {} updated",
+                crate::design::plural(self.updated, "addon")
+            )
         } else {
             format!(
                 "Update all: {} updated, {} failed",
-                self.updated, self.failed
+                crate::design::plural(self.updated, "addon"),
+                self.failed
             )
         }
     }
 
     pub fn is_clean(&self) -> bool {
-        self.failed == 0
+        self.failed == 0 && !self.stopped
     }
+
+    /// AF-UI2-C3 (AFUI-10 / UX P1-1): the banner's ACTION: `Show n failed`
+    /// - the fix for "see the row icons". Empty for a clean batch.
+    pub fn show_failed_label(&self) -> String {
+        if self.failed == 0 {
+            String::new()
+        } else {
+            format!("Show {n} failed", n = self.failed)
+        }
+    }
+}
+
+/// AF-UI2-C3 (AFUI-10 / A-8, lead call D1): the row state chip - icon +
+/// WORD, rendered from the same `badge` state as the old glyph.
+pub fn chip_text(status: &RowStatus) -> String {
+    match status {
+        RowStatus::Running { phase, .. } => format!("\u{27f3} {}", phase_label(phase)),
+        RowStatus::Done { .. } => "\u{2713} Done".to_string(),
+        RowStatus::Failed { .. } => "\u{26a0} Failed".to_string(),
+    }
+}
+
+/// AF-UI2-C3 (AFUI-10 / INT-6): the failed row's sub-line - the reason as
+/// text (keyboard/touch reachable; the trace open stays one click away).
+pub fn failure_sub_line(reason: &str) -> String {
+    format!("\u{26a0} {reason} \u{2014} open Trace")
 }
 
 #[cfg(test)]
@@ -345,22 +409,28 @@ mod tests {
             total: 5,
             updated: 5,
             failed: 0,
+            stopped: false,
         };
         assert!(clean.is_clean());
-        assert_eq!(clean.summary(), "Update all: 5 addon(s) updated");
+        assert_eq!(clean.summary(), "Update all: 5 addons updated");
         let partial = ApplyReport {
             total: 5,
             updated: 4,
             failed: 1,
+            stopped: false,
         };
         assert!(!partial.is_clean());
-        assert_eq!(partial.summary(), "Update all: 4 updated, 1 failed");
+        assert_eq!(partial.summary(), "Update all: 4 addons updated, 1 failed");
         let hard_fail = ApplyReport {
             total: 3,
             updated: 0,
             failed: 3,
+            stopped: false,
         };
-        assert_eq!(hard_fail.summary(), "Update all: 0 updated, 3 failed");
+        assert_eq!(
+            hard_fail.summary(),
+            "Update all: 0 addons updated, 3 failed"
+        );
     }
 
     #[test]
@@ -372,5 +442,164 @@ mod tests {
         rs.running("k", "download", -2.0);
         assert!(matches!(rs.get("k"),
             Some(RowStatus::Running { frac, .. }) if *frac == 0.0));
+    }
+}
+
+/// AF-UI2-C1 (AFUI-1b): a cooperative Stop during an apply batch must be
+/// reported honestly in the persistent banner (not as a silent success).
+#[cfg(test)]
+mod af_ui2c1_apply_report_tests {
+    use super::ApplyReport;
+
+    #[test]
+    fn stopped_batch_reports_stopped_not_done() {
+        let rep = ApplyReport {
+            total: 5,
+            updated: 2,
+            failed: 0,
+            stopped: true,
+        };
+        assert_eq!(rep.summary(), "Update stopped: 2 of 5 installed");
+        assert!(!rep.is_clean(), "a stopped batch is not a clean Update all");
+    }
+
+    #[test]
+    fn unstopped_reports_keep_their_text() {
+        let clean = ApplyReport {
+            total: 4,
+            updated: 4,
+            failed: 0,
+            stopped: false,
+        };
+        assert_eq!(clean.summary(), "Update all: 4 addons updated");
+        assert!(clean.is_clean());
+        let partial = ApplyReport {
+            total: 4,
+            updated: 3,
+            failed: 1,
+            stopped: false,
+        };
+        assert_eq!(partial.summary(), "Update all: 3 addons updated, 1 failed");
+    }
+}
+
+// AF-UI2-C2 (AFUI-13): the canonical phase vocabulary (INT-8 table + the
+// UX §3 startup map: List addons -> Identify sources -> Check updates).
+// One concept, one word: the internal keys map at the render boundary, the
+// surface words are the app's ONLY phase vocabulary (row a11y, Actions cell,
+// status bar, header cluster).
+#[cfg(test)]
+mod af_ui2c2_vocab_tests {
+    use super::{phase_label, ApplyReport};
+
+    #[test]
+    fn the_canonical_phase_table() {
+        // startup (surface words per the UX §3 map)
+        assert_eq!(phase_label("scanning"), "List addons");
+        assert_eq!(phase_label("enriching"), "Identify sources");
+        assert_eq!(phase_label("checking"), "Check updates");
+        // the install pipeline keeps its short lowercase verbs (INT-8)
+        assert_eq!(phase_label("download"), "download");
+        assert_eq!(phase_label("extract"), "extract");
+        assert_eq!(phase_label("backup"), "backup");
+        // the swap phase is named for what it is (INT-8: was `install`)
+        assert_eq!(phase_label("swapping"), "swapping");
+        // unknown keys pass through (never render empty)
+        assert_eq!(phase_label("zzz"), "zzz");
+    }
+
+    #[test]
+    fn apply_report_uses_real_plurals() {
+        let one = ApplyReport {
+            total: 3,
+            updated: 1,
+            failed: 2,
+            stopped: false,
+        };
+        assert_eq!(one.summary(), "Update all: 1 addon updated, 2 failed");
+        let many = ApplyReport {
+            total: 3,
+            updated: 2,
+            failed: 0,
+            stopped: false,
+        };
+        assert_eq!(many.summary(), "Update all: 2 addons updated");
+    }
+}
+
+// AF-UI2-C3 (AFUI-10 / UX P1-1, A-8, INT-6): verify-after-update. The
+// batch banner ended in "see the row icons" - an 18 px glyph hunt across
+// 300 rows. It becomes an ACTION ROW (Show n failed / Dismiss), the badges
+// become icon+word chips in a 62 px slot, and failed rows carry the reason
+// as a sub-line. The gates below fail at the C2 tip.
+#[cfg(test)]
+mod af_ui2c3_verify_tests {
+    use super::*;
+
+    #[test]
+    fn the_banner_offers_show_failed_not_a_glyph_hunt() {
+        let rep = ApplyReport {
+            total: 40,
+            updated: 38,
+            failed: 2,
+            stopped: false,
+        };
+        assert_eq!(rep.summary(), "Update all: 38 addons updated, 2 failed");
+        assert_eq!(rep.show_failed_label(), "Show 2 failed");
+        let one = ApplyReport {
+            total: 2,
+            updated: 1,
+            failed: 1,
+            stopped: false,
+        };
+        assert_eq!(one.show_failed_label(), "Show 1 failed");
+        // a clean batch has no failed to show
+        let clean = ApplyReport {
+            total: 4,
+            updated: 4,
+            failed: 0,
+            stopped: false,
+        };
+        assert_eq!(clean.show_failed_label(), "");
+    }
+
+    #[test]
+    fn the_badge_chips_are_icon_plus_word() {
+        // A-8 (lead call D1: chips win): the three persistent states,
+        // icon + WORD, inside the 62 px slot token
+        assert_eq!(
+            chip_text(&RowStatus::Running {
+                phase: "download".into(),
+                frac: 0.4
+            }),
+            "\u{27f3} download"
+        );
+        assert_eq!(
+            chip_text(&RowStatus::Done {
+                text: "installed 1.2.3".into(),
+                at: 0.0
+            }),
+            "\u{2713} Done"
+        );
+        assert_eq!(
+            chip_text(&RowStatus::Failed {
+                text: "download timed out".into(),
+                at: 0.0,
+                acknowledged: false
+            }),
+            "\u{26a0} Failed"
+        );
+        // the slot is the AFUI-7 token: 18 -> 62 px (resize-matrix measured)
+        assert_eq!(crate::design::col::BADGE_CHIP, 62.0);
+    }
+
+    #[test]
+    fn the_failure_reason_rides_the_row_as_words() {
+        // INT-6: the row is self-explanatory - the reason is text, not a
+        // hover, keyboard/touch reachable
+        assert_eq!(
+            failure_sub_line("download timed out"),
+            "\u{26a0} download timed out \u{2014} open Trace"
+        );
     }
 }

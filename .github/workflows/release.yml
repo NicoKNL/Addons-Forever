@@ -46,42 +46,101 @@ jobs:
           echo "CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc" | Out-File -FilePath $env:GITHUB_ENV -Append
           echo "WINDRES=x86_64-w64-mingw32-windres" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: cargo build --release --target ${{ matrix.target }} -p addons-forever-gui
-      - name: package (windows)
+      # AF-PR3B (review round 2, item 7): render the shipped markdown files
+      # to HTML as part of building a release. The renderer is a workspace
+      # crate (crates/md2html): deterministic, offline, no doc toolchain on
+      # the runner. `check` is the CI gate: every .html exists and its
+      # heading sequence matches its markdown source exactly.
+      # AF-PR3C (item 5): the scope is EXACTLY README + PRIVACY, rendered
+      # to DARK MODE HTML that ships INSTEAD of the markdown variants (the
+      # round-2 8-page html/ tree is retired; CHANGELOG/HELP/SPEC stay
+      # markdown in the repo, not in the payload). `check` gates the scope,
+      # the heading fidelity and the dark CSS.
+      - name: render docs (markdown -> HTML)
+        run: |
+          cargo build --release -p md2html
+          cargo run --release -p md2html -- render docs/html-map.txt
+          cargo run --release -p md2html -- check docs/html-map.txt
+      # AF-PR3B (review round 2, item 8): the artifact IS the payload
+      # directory, staged per platform. The build job never zips: the
+      # upload wraps the payload exactly once, so the artifact download
+      # extracts in ONE step straight to the executable and its files
+      # (the old flow: pipeline zip inside the artifact zip - a zip in a
+      # zip, the owner's "the releases are double zipped"). The release
+      # job (tags only) creates the single per-platform archives from the
+      # same payload.
+      - name: stage payload (windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
-          $VERSION = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
-          New-Item -ItemType Directory dist
-          Compress-Archive -Path "target/${{ matrix.target }}/release/addons-forever.exe", README.md, PRIVACY.md -DestinationPath "dist/addons-forever-$VERSION-${{ matrix.target }}.zip"
-      - name: package (linux)
+          New-Item -ItemType Directory -Force dist/payload | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/addons-forever.exe" dist/payload/
+          # AF-PR3C (item 5): README.html + PRIVACY.html ride the payload
+          # INSTEAD of the markdown variants (the md2html step rendered them
+          # into dist/payload/); a missing page fails the build.
+          if (-not (Test-Path dist/payload/README.html)) { exit 1 }
+          if (-not (Test-Path dist/payload/PRIVACY.html)) { exit 1 }
+          Get-ChildItem -Recurse dist/payload | ForEach-Object { $_.FullName }
+      - name: stage payload (linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
-          mkdir -p dist stage
-          cp target/${{ matrix.target }}/release/addons-forever README.md PRIVACY.md stage/
-          chmod +x stage/addons-forever
-          tar -C stage -czf dist/addons-forever-$VERSION-${{ matrix.target }}.tar.gz addons-forever README.md PRIVACY.md
-      - name: package (macos)
+          mkdir -p dist/payload
+          # AF-PR3C (item 5): exe + README.html + PRIVACY.html (rendered
+          # by the md2html step into dist/payload/) - no markdown in the
+          # payload
+          cp target/${{ matrix.target }}/release/addons-forever dist/payload/
+          test -f dist/payload/README.html || exit 1
+          test -f dist/payload/PRIVACY.html || exit 1
+          find dist/payload -type f | sort
+      - name: stage payload (macos)
         if: runner.os == 'macOS'
-        run: bash scripts/macos-bundle.sh ${{ matrix.target }}
+        run: |
+          bash scripts/macos-bundle.sh ${{ matrix.target }} payload
+          # AF-PR3C (item 5): the HTML pair (rendered into dist/payload/
+          # by the md2html step) replaces the markdown variants; the
+          # guard is a hard exit (a bare `test -f a && test -f b` list is
+          # exempt from bash -e and passed silently when the bundle
+          # staging wiped the docs - the round-3 dispatch caught it).
+          test -f dist/payload/README.html || exit 1
+          test -f dist/payload/PRIVACY.html || exit 1
+          find dist/payload -maxdepth 2 | sort
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
-          path: dist/*
+          path: dist/payload/
 
+  # AF-IMP-2: publish only on real release tags. `workflow_dispatch` runs
+  # build artifacts for testing and must not publish a release.
   release:
     needs: build
-    # AF-IMP-2: publish only on real release tags. `workflow_dispatch` runs
-    # build artifacts for testing and must not publish a release.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          path: artifacts
-          merge-multiple: true
+          path: payloads
+      # AF-PR3B (item 8): the release archives are produced HERE, once,
+      # straight from the payload directory - the exe/docs/html sit at the
+      # archive ROOT, one extraction to the executable (the self-update
+      # asset contract in crates/gui/src/selfupdate.rs: the zip contains
+      # the exe at the top level).
+      - name: Archive per platform
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
+          mkdir -p artifacts
+          for T in x86_64-pc-windows-gnu x86_64-pc-windows-msvc; do
+            (cd "payloads/$T" && zip -qryX "$GITHUB_WORKSPACE/artifacts/addons-forever-$VERSION-$T.zip" .)
+          done
+          (cd payloads/x86_64-unknown-linux-gnu && tar -czf "$GITHUB_WORKSPACE/artifacts/addons-forever-$VERSION-x86_64-unknown-linux-gnu.tar.gz" .)
+          for T in x86_64-apple-darwin aarch64-apple-darwin; do
+            (cd "payloads/$T" && zip -qryX "$GITHUB_WORKSPACE/artifacts/addons-forever-$VERSION-$T-macos.zip" .)
+            (cd "payloads/$T" && tar -czf "$GITHUB_WORKSPACE/artifacts/addons-forever-$VERSION-$T-macos.tar.gz" .)
+          done
+          ls -la artifacts
       # AF-IMP-2: per-archive SHA256SUMS published with the assets; this is
       # the self-hosted digest source the self-update verification consumes
       # (crates/gui/src/selfupdate.rs).

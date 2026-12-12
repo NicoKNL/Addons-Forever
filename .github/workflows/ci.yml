@@ -29,3 +29,24 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests (offline suite)
         run: cargo test --workspace
+
+  # The offline suite runs on Linux, where the system-tray module is
+  # cfg'd out (windows/macos only) - AF-UI2 shipped a tray type error
+  # (E0609 id_restart) that only the release matrix compile could see.
+  # A check-only Windows job type-checks that module (the same
+  # cfg(any(windows, target_os = "macos")) block macOS compiles) on
+  # every push/PR, for the price of a compile, not a release build.
+  cross-check:
+    name: cross-target type check (windows-msvc)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-pc-windows-msvc
+      - name: Install target into pinned toolchain
+        run: rustup target add x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the GUI on the release target
+        run: cargo check -p addons-forever-gui --target x86_64-pc-windows-msvc

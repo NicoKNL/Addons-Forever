@@ -70,21 +70,16 @@ pub enum Cmd {
     },
     /// Install by pasting a URL (github repo, curse slug page, mmoui file, zip URL).
     InstallUrl(String),
+    /// AF-UI2-C3 (AFUI-19): install a LOCAL zip dropped onto the window -
+    /// the offline half of the pipeline (no download, no hash source).
+    InstallLocalZip(std::path::PathBuf),
     SaveConfig(Box<AppConfig>),
     /// AF-IMP-1: the UI's autosaves (window autosize, zoom shortcut) go
     /// through the command channel: the worker is the only ini writer, so a
     /// stale UI snapshot can never clobber `[addon ...]` sections the worker
-    /// just persisted. `None` fields stay unchanged.
-    SaveUiConfig {
-        scale: Option<f32>,
-        window_w: Option<f32>,
-        window_h: Option<f32>,
-        /// AF-P3-b spec 7: the addons-table sort `(column, ascending)`, saved
-        /// on header click; the same command path as the other `[ui]` keys.
-        sort: Option<(usize, bool)>,
-        /// AF-P3-b spec 7: the Discover table sort, its own ini keys.
-        discover_sort: Option<(usize, bool)>,
-    },
+    /// just persisted. `None` fields stay unchanged. AF-UI2-C3: the patch is
+    /// a struct (the growing key list wanted a home, not a positional pile).
+    SaveUiConfig(Box<UiPatch>),
     /// Query the app release feed (no install).
     CheckAppUpdate,
     /// Install the app update (swap + restart-on-next-launch).
@@ -127,6 +122,29 @@ pub enum Cmd {
     ClipboardRead {
         target: ClipboardTarget,
     },
+    /// AF-PR3A (review point 4): write text to the system clipboard on a
+    /// blocking thread with the same retry budget as reads. The egui
+    /// `copy_text` output path initializes `arboard` ONCE at window creation;
+    /// a Windows clipboard that is momentarily locked at startup leaves it
+    /// permanently disabled, and every later Copy is a silent no-op (the
+    /// owner's Windows test-drive: "copying to clipboard ... doesn't work").
+    /// This command opens the clipboard FRESH on every attempt, and the
+    /// result surfaces through `Ev::ClipboardWritten` - a failed copy is
+    /// reported, never swallowed.
+    ClipboardWrite {
+        text: String,
+        feedback: CopyFeedback,
+    },
+}
+
+/// AF-PR3A (review point 4): what the UI does with a clipboard-write result
+/// (the "never silent" rule: success confirms, failure reports).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyFeedback {
+    /// Copy log: on success record this Log-tab line.
+    PushLog(String),
+    /// Copy line / Copy trace: on success show this toast.
+    Toast(String),
 }
 
 /// AF-P3-c spec 1/6: which native dialog to open, and what to do with the
@@ -158,12 +176,41 @@ pub enum DialogOutcome {
 }
 
 /// AF-P3-c spec 2: which text field an async clipboard read fills.
+/// AF-PR3B (review round 2, item 5): the Discover paste target retired
+/// with its button (URL pastes are native: Ctrl+V / right-click Paste).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardTarget {
-    /// The Discover "Install from URL" field.
-    DiscoverUrl,
     /// The Settings "AddOns folder" form field.
     SettingsDir,
+    /// AF-PR3C (item 3): the OS-clipboard PASTE BRIDGE. Every paste
+    /// gesture (Ctrl/Cmd+V, the text field's right-click Paste, any paste
+    /// target) reads the SYSTEM clipboard through the fresh-handle seam
+    /// FIRST; the result is pushed into egui's input clipboard and
+    /// delivered as a Paste event, so external content lands in the app
+    /// even when the window server's clipboard bridge (winit's cached
+    /// handle) is not reaching the OS (the owner's Windows report: copies
+    /// paste in-app, never out, and external content never in).
+    Bridge,
+}
+
+/// AF-UI2-C3: one autosave patch of the `[ui]` section. Fields are
+/// `None` = leave the key untouched; the worker merges + persists (the
+/// single ini writer, AF-IMP-1).
+#[derive(Clone, Debug, Default)]
+pub struct UiPatch {
+    pub scale: Option<f32>,
+    pub window_w: Option<f32>,
+    pub window_h: Option<f32>,
+    /// AF-P3-b spec 7: the addons table sort `(column, ascending)`, saved
+    /// on header click; the same command path as every other `[ui]` key.
+    pub sort: Option<(usize, bool)>,
+    /// AF-P3-b spec 7: the Discover table sort, its own ini keys.
+    pub discover_sort: Option<(usize, bool)>,
+    /// AF-UI2-C3 (AFUI-17): the resolved table density (the window-derived
+    /// startup hint the autosave persists).
+    pub density: Option<String>,
+    /// AF-UI2-C3 (AFUI-12): the migration-consent dismissal ("Got it").
+    pub consent_seen: Option<bool>,
 }
 
 /// AF-P3-c spec 1/6: the dialog seam. The worker runs this on a blocking
@@ -209,6 +256,10 @@ pub trait ClipboardDriver: Send + Sync + 'static {
     /// One read attempt: `Ok(text)` (possibly empty), `Err(msg)` when the
     /// clipboard is held by another process.
     fn try_read(&self) -> Result<String, String>;
+    /// AF-PR3A (review point 4): one write attempt: `Ok(())` on success,
+    /// `Err(msg)` when the clipboard is held (the Windows "momentarily
+    /// occupied" case the retry budget exists for).
+    fn try_write(&self, text: &str) -> Result<(), String>;
 }
 
 /// AF-P3-c spec 2: the production clipboard driver (`arboard`). The
@@ -220,6 +271,16 @@ impl ClipboardDriver for ArboardClipboard {
     fn try_read(&self) -> Result<String, String> {
         arboard::Clipboard::new()
             .and_then(|mut cb| cb.get_text())
+            .map_err(|e| e.to_string())
+    }
+
+    /// AF-PR3A (review point 4): the per-attempt open+write handshake. A
+    /// fresh `Clipboard::new()` per attempt (not a cached handle) is the
+    /// point - it recovers from a transiently locked clipboard, which the
+    /// egui-internal one-shot `arboard` init cannot.
+    fn try_write(&self, text: &str) -> Result<(), String> {
+        arboard::Clipboard::new()
+            .and_then(|mut cb| cb.set_text(text.to_owned()))
             .map_err(|e| e.to_string())
     }
 }
@@ -251,6 +312,32 @@ pub fn clipboard_read_with_retry(
     Err(last)
 }
 
+/// AF-PR3A (review point 4): the write sibling of
+/// [`clipboard_read_with_retry`] - a clock-free pure function. The copy
+/// buttons on Windows were silent no-ops because the egui output path opens
+/// the clipboard once at window creation; a transient lock there poisons every
+/// later copy. This opens the clipboard per attempt with the same retry budget,
+/// so a momentary lock recovers and a real failure returns the last error to
+/// be surfaced (never swallowed).
+pub fn clipboard_write_with_retry(
+    driver: &dyn ClipboardDriver,
+    text: &str,
+    attempts: usize,
+    mut pause: impl FnMut(std::time::Duration),
+) -> Result<(), String> {
+    let mut last = String::from("no clipboard access");
+    for i in 0..attempts.max(1) {
+        match driver.try_write(text) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e,
+        }
+        if i + 1 < attempts {
+            pause(std::time::Duration::from_millis(CLIPBOARD_RETRY_MS));
+        }
+    }
+    Err(last)
+}
+
 #[derive(Debug, Clone)]
 pub enum Ev {
     /// AF-P3-c spec 4: FULL SYNC point - connect/reload/flavor-switch/
@@ -266,6 +353,13 @@ pub enum Ev {
         upsert: Vec<AddonState>,
         remove: Vec<String>,
     },
+    /// AF-UI2-C3 (AFUI-12 / UX P1-3): the loader collapsed legacy
+    /// per-addon auto-update flags into the global switch. The GUI shows
+    /// the one-time consent banner (the Log line alone was the whisper).
+    AutoUpdateMigration {
+        flags_found: usize,
+        global_on: bool,
+    },
     /// AF-P3-c specs 1/6: result of a native file dialog run on a blocking
     /// thread (`Cmd::Dialog`). The egui loop never blocks on `rfd`.
     DialogResult {
@@ -277,6 +371,14 @@ pub enum Ev {
     ClipboardText {
         target: ClipboardTarget,
         result: Result<String, String>,
+    },
+    /// AF-PR3A (review point 4): result of an off-thread clipboard write
+    /// (`Cmd::ClipboardWrite`). `Ok` = the text is on the system clipboard;
+    /// `Err` = every attempt hit the OS clipboard handshake failure (the UI
+    /// reports it, the copy is never a silent no-op).
+    ClipboardWritten {
+        feedback: CopyFeedback,
+        result: Result<(), String>,
     },
     ScanProgress {
         folder: String,
@@ -340,6 +442,9 @@ pub enum Ev {
         total: usize,
         updated: usize,
         failed: usize,
+        /// AF-UI2-C1 (AFUI-1b): the batch ended at a cooperative Stop
+        /// boundary (per-addon); the rest was not attempted.
+        stopped: bool,
     },
     Failed {
         key: String,
@@ -500,6 +605,28 @@ fn worker_main(
             msg: format!("the background worker crashed: {msg}"),
         });
     }
+}
+
+/// AF-UI2-C1 (AFUI-1b): drain the command queue while an apply batch runs
+/// between addons. `do_apply` executes ON the command loop, so a `Cmd::Stop`
+/// that arrives mid-batch is stranded in the queue until the whole batch ends
+/// (the owner-reported "Stop does nothing during Update all"). This hook runs
+/// at every per-addon boundary: Stop is reported, everything else is pushed
+/// back into the queue (order preserved) for the loop.
+fn drain_apply_stop(
+    rx: &mut mpsc::UnboundedReceiver<Cmd>,
+    fwd: &mpsc::UnboundedSender<Cmd>,
+) -> bool {
+    let mut stop = false;
+    while let Ok(cmd) = rx.try_recv() {
+        match cmd {
+            Cmd::Stop => stop = true,
+            other => {
+                let _ = fwd.send(other);
+            }
+        }
+    }
+    stop
 }
 
 /// Panic payload to text, for the crash banner.
@@ -837,7 +964,7 @@ impl Worker {
         // point, exactly once per scan.
         self.save_state_full();
         self.log(format!(
-            "{local_count} addons listed from disk; resolving sources in the background"
+            "Listed {local_count} addons from disk; identifying sources in the background"
         ));
         Some(folders)
     }
@@ -977,7 +1104,11 @@ impl Worker {
         self.emit_state();
     }
 
-    async fn do_apply(&mut self, infos: Vec<UpdateInfo>) {
+    async fn do_apply(
+        &mut self,
+        infos: Vec<UpdateInfo>,
+        cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>,
+    ) {
         if infos.is_empty() {
             self.log("nothing to update");
             return;
@@ -996,6 +1127,19 @@ impl Worker {
             .map(|(k, a)| (k.clone(), a.name.clone()))
             .collect();
         self.log(format!("updating {} addon(s)", infos.len()));
+        // AF-UI2-C1 (AFUI-1b): the command loop is INSIDE this batch, so a
+        // `Cmd::Stop` queued during apply is drained at every per-addon
+        // boundary and flips the per-job cancel flag (the same generation/
+        // cancel discipline the enrichment/check jobs use - no second
+        // channel). Non-Stop commands are pushed back, order preserved.
+        let fwd = self.cmd_tx.clone();
+        let mut stop_seen = false;
+        let mut on_between = || {
+            if drain_apply_stop(cmd_rx, &fwd) {
+                stop_seen = true;
+                self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        };
         let summary = update::apply_updates(
             &self.ctx,
             &mut self.store,
@@ -1017,6 +1161,8 @@ impl Worker {
                     total,
                 });
             },
+            &self.cancel,
+            &mut on_between,
         )
         .await;
         match summary {
@@ -1046,12 +1192,20 @@ impl Worker {
                     s.updated,
                     s.failed.len()
                 ));
+                if s.cancelled {
+                    let skipped = infos.len().saturating_sub(s.updated + s.failed.len());
+                    self.log(format!(
+                        "apply stopped by user: {skipped} addon(s) not started"
+                    ));
+                }
                 // AF-UX3b spec 5: completion surfaces in the UI (banner),
-                // not only the log.
+                // not only the log. AF-UI2-C1 (AFUI-1b): a cooperative Stop
+                // is reported in the same persistent banner, honestly.
                 let _ = ev.send(Ev::ApplyDone {
                     total: infos.len(),
                     updated: s.updated,
                     failed: s.failed.len(),
+                    stopped: s.cancelled,
                 });
             }
             Err(e) => {
@@ -1060,12 +1214,20 @@ impl Worker {
                     total: infos.len(),
                     updated: 0,
                     failed: infos.len(),
+                    stopped: false,
                 });
                 let _ = ev.send(Ev::Failed {
                     key: String::new(),
                     msg: format!("Apply: {e}"),
                 });
             }
+        }
+        if stop_seen {
+            // AF-UI2-C1 (AFUI-1b): complete the cooperative Stop with the
+            // established discipline (same as the enrichment/check jobs):
+            // supersede queued results, clear the chains, settle rows. The
+            // apply batch itself already finished the in-flight addon.
+            self.stop_background_jobs();
         }
     }
 
@@ -1301,6 +1463,107 @@ impl Worker {
         self.save_state();
     }
 
+    /// AF-UI2-C3 (AFUI-19): install a zip the user dropped on the window.
+    /// The row lands in the `local:` family (the same contract as an
+    /// unmanaged folder: checks skip it, it is updated by dropping a newer
+    /// archive - there is no remote to fetch).
+    async fn do_install_local_zip(&mut self, path: std::path::PathBuf) {
+        let Some(dir) = self.addons_dir() else {
+            self.log("install: no AddOns directory configured (set it in Settings and press Save settings)");
+            return;
+        };
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "dropped-addon".to_string());
+        let file_name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "addon.zip".to_string());
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let external_id = format!("local:{name}");
+        let key = AddonState::key(ProviderKind::Zip, &external_id);
+        let meta = addons_forever_core::types::RemoteMeta {
+            provider: ProviderKind::Zip,
+            external_id: external_id.clone(),
+            name: name.clone(),
+            author: None,
+            site_url: None,
+            repo_url: None,
+            description: None,
+            icon_url: None,
+            downloads: None,
+            updated_at: None,
+            files: vec![local_zip_file(&file_name, &name, &path, size)],
+        };
+        let file = meta.files[0].clone();
+        let ev = self.ev.clone();
+        let ev_prog = ev.clone();
+        let key_c = key.clone();
+        let name_c = name.clone();
+        let mut prog = move |p: InstallProgress| {
+            let (phase, bytes, total) = match p {
+                InstallProgress::Downloading { bytes, total } => ("download", bytes, total),
+                other => (phase_str(&other), 0, None),
+            };
+            let _ = ev_prog.send(Ev::InstallProgress {
+                key: key_c.clone(),
+                name: name_c.clone(),
+                phase: phase.into(),
+                bytes,
+                total,
+            });
+        };
+        let owned = self.store.folder_owners();
+        let res = addons_forever_core::engine::install::install_from_zip_file(
+            &self.ctx, &dir, &meta, &file, &path, &owned, &key, &mut prog,
+        )
+        .await;
+        match res {
+            Ok(outcome) => {
+                let st = AddonState {
+                    key: key.clone(),
+                    provider: ProviderKind::Zip,
+                    external_id: external_id.clone(),
+                    name: name.clone(),
+                    site_url: None,
+                    repo_url: None,
+                    icon_url: None,
+                    folders: outcome.folders.clone(),
+                    fingerprints: vec![],
+                    installed_version: outcome.version.clone(),
+                    installed_file_id: Some(file.file_id.clone()),
+                    size_bytes: outcome.size_bytes,
+                    channel: self.cfg.updates.channel,
+                    auto_update: false,
+                    ignored: false,
+                    // the local family: pinned, never rebound by a scan
+                    manual: true,
+                    cached_remote: None,
+                    cached_at: None,
+                    last_checked: None,
+                    provider_data: serde_json::Value::Null,
+                    pending_update: None,
+                };
+                self.store.upsert(st);
+                self.touch(&key);
+                self.log(format!("{}: installed from dropped archive", name));
+                let _ = ev.send(Ev::InstallDone {
+                    key: key.clone(),
+                    name: name.clone(),
+                    version: outcome.version.clone(),
+                });
+                self.check_install_deps(&outcome.folders, &name).await;
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.log(format!("install {name} failed: {msg}"));
+                let _ = ev.send(Ev::Failed { key, msg });
+            }
+        }
+        self.save_state();
+    }
+
     async fn do_uninstall(&mut self, key: String) {
         let Some(st) = self.store.addons.get(&key).cloned() else {
             return;
@@ -1524,16 +1787,9 @@ impl Worker {
     /// AF-IMP-1: `[ui]` autosaves (window size, zoom) land on the worker's
     /// *current* config, so they can never drop `[addon ...]` sections the
     /// worker wrote after the UI snapshot was taken.
-    fn do_save_ui(
-        &mut self,
-        scale: Option<f32>,
-        window_w: Option<f32>,
-        window_h: Option<f32>,
-        sort: Option<(usize, bool)>,
-        discover_sort: Option<(usize, bool)>,
-    ) {
+    fn do_save_ui(&mut self, patch: UiPatch) {
         let mut c = (*self.cfg).clone();
-        if apply_ui_config(&mut c, scale, window_w, window_h, sort, discover_sort) {
+        if apply_ui_config(&mut c, patch) {
             self.cfg = Arc::new(c.clone());
         }
         let path = addons_forever_core::config::AppConfig::config_path(&self.data_dir);
@@ -1921,30 +2177,23 @@ fn sync_rows_to_global(
 
 /// Apply a UI autosave delta to `cfg` (values clamped exactly like the ini
 /// parser). Returns true when anything changed.
-fn apply_ui_config(
-    cfg: &mut AppConfig,
-    scale: Option<f32>,
-    window_w: Option<f32>,
-    window_h: Option<f32>,
-    sort: Option<(usize, bool)>,
-    discover_sort: Option<(usize, bool)>,
-) -> bool {
+fn apply_ui_config(cfg: &mut AppConfig, patch: UiPatch) -> bool {
     let mut changed = false;
-    if let Some(s) = scale {
+    if let Some(s) = patch.scale {
         let s = s.clamp(0.5, 2.5);
         if (cfg.ui.scale - s).abs() > f32::EPSILON {
             cfg.ui.scale = s;
             changed = true;
         }
     }
-    if let Some(w) = window_w {
+    if let Some(w) = patch.window_w {
         let w = w.clamp(600.0, 8000.0);
         if (cfg.ui.window_w - w).abs() > f32::EPSILON {
             cfg.ui.window_w = w;
             changed = true;
         }
     }
-    if let Some(h) = window_h {
+    if let Some(h) = patch.window_h {
         let h = h.clamp(400.0, 8000.0);
         if (cfg.ui.window_h - h).abs() > f32::EPSILON {
             cfg.ui.window_h = h;
@@ -1952,7 +2201,7 @@ fn apply_ui_config(
         }
     }
     // AF-P3-b spec 7: persisted table sorts (clamped like the ini parser).
-    if let Some((col, dir)) = sort {
+    if let Some((col, dir)) = patch.sort {
         let col = col.min(addons_forever_core::config::UI_SORT_COL_MAX);
         if cfg.ui.sort_col != col || cfg.ui.sort_dir != dir {
             cfg.ui.sort_col = col;
@@ -1960,7 +2209,7 @@ fn apply_ui_config(
             changed = true;
         }
     }
-    if let Some((col, dir)) = discover_sort {
+    if let Some((col, dir)) = patch.discover_sort {
         let col = col.min(addons_forever_core::config::UI_SORT_COL_MAX);
         if cfg.ui.discover_sort_col != col || cfg.ui.discover_sort_dir != dir {
             cfg.ui.discover_sort_col = col;
@@ -1968,14 +2217,69 @@ fn apply_ui_config(
             changed = true;
         }
     }
+    // AF-UI2-C3 (AFUI-17): the window-derived density (validated: an
+    // unknown value never reaches the ini)
+    if let Some(d) = patch.density.as_deref() {
+        if matches!(d, "auto" | "comfortable" | "compact") && cfg.ui.density != d {
+            cfg.ui.density = d.to_string();
+            changed = true;
+        }
+    }
+    // AF-UI2-C3 (AFUI-12): the migration-consent dismissal is persisted
+    // on "Got it" (a re-migration re-banners: the worker re-emits, the
+    // GUI re-arms only while the flag is not set)
+    if let Some(seen) = patch.consent_seen {
+        if cfg.ui.auto_update_consent != seen {
+            cfg.ui.auto_update_consent = seen;
+            changed = true;
+        }
+    }
     changed
+}
+
+/// AF-UI2-C3 (AFUI-19): the RemoteFile for a dropped local archive -
+/// size from the disk stat, no published hashes (a local file verifies
+/// against nothing; the pipeline's hash step passes on None, by design).
+pub(crate) fn local_zip_file(
+    file_name: &str,
+    stem: &str,
+    path: &std::path::Path,
+    size: u64,
+) -> addons_forever_core::types::RemoteFile {
+    addons_forever_core::types::RemoteFile {
+        file_id: stem.to_string(),
+        version: stem.to_string(),
+        channel: addons_forever_core::types::Channel::Stable,
+        file_name: file_name.to_string(),
+        url: format!("file://{}", path.display()),
+        headers: Default::default(),
+        flavors: vec![],
+        flavor_meta: false,
+        date: None,
+        size: Some(size),
+        md5: None,
+        sha1: None,
+        changelog_url: None,
+    }
+}
+
+/// AF-UI2-C3 (AFUI-12): the test seam for the consent write path
+#[cfg(test)]
+pub(crate) fn apply_ui_config_test_set_consent(cfg: &mut AppConfig) -> bool {
+    apply_ui_config(
+        cfg,
+        UiPatch {
+            consent_seen: Some(true),
+            ..Default::default()
+        },
+    )
 }
 
 fn phase_str(p: &InstallProgress) -> &'static str {
     match p {
         InstallProgress::Extracting => "extract",
         InstallProgress::BackingUp => "backup",
-        InstallProgress::Swapping => "install",
+        InstallProgress::Swapping => "swapping",
         InstallProgress::Done => "done",
         InstallProgress::Downloading { .. } => "download",
     }
@@ -2097,6 +2401,12 @@ async fn run_inner(
         }
         if m.flags_found > 0 {
             w.log(auto_update_migration_log_line(&m));
+            // AF-UI2-C3 (AFUI-12): the one-time consent banner (the GUI
+            // gates it on the persisted `[ui]` dismissal)
+            let _ = w.ev.send(Ev::AutoUpdateMigration {
+                flags_found: m.flags_found,
+                global_on: m.global_on,
+            });
             let path = addons_forever_core::config::AppConfig::config_path(&data_dir);
             if let Err(e) = w.cfg.save(&path) {
                 w.log(format!("auto-update migration save failed: {e}"));
@@ -2148,7 +2458,7 @@ async fn run_inner(
         tokio::select! {
             cmd = cmd_rx.recv() => {
                 let Some(cmd) = cmd else { break };
-                let d = dispatch(&mut w, cmd, &mut last_check).await;
+                let d = dispatch(&mut w, cmd, &mut *cmd_rx, &mut last_check).await;
                 if d.stop {
                     break;
                 }
@@ -2196,7 +2506,12 @@ struct Dispatch {
 /// enrichment and check commands are spawned background jobs, so a user command
 /// always dispatches at once; the generation guard (not a startup drain) is what
 /// drops a superseded background result.
-async fn dispatch(w: &mut Worker, cmd: Cmd, last_check: &mut i64) -> Dispatch {
+async fn dispatch(
+    w: &mut Worker,
+    cmd: Cmd,
+    cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>,
+    last_check: &mut i64,
+) -> Dispatch {
     let d = Dispatch::default();
     match cmd {
         Cmd::Rescan => {
@@ -2216,7 +2531,7 @@ async fn dispatch(w: &mut Worker, cmd: Cmd, last_check: &mut i64) -> Dispatch {
                 // whole view -> full sync (measured in the frame-budget rig).
                 w.save_state_full();
                 w.log(format!(
-                    "scan done: {matched} matched, {unmatched} unmanaged"
+                    "Listed {matched} addons from disk ({unmatched} unmanaged)"
                 ));
                 let _ = w.ev.send(Ev::ScanDone { matched, unmatched });
             }
@@ -2244,7 +2559,7 @@ async fn dispatch(w: &mut Worker, cmd: Cmd, last_check: &mut i64) -> Dispatch {
                 let resolved = report.matched.len();
                 let unresolved = report.unmatched.len();
                 w.log(format!(
-                    "sources resolved: {resolved} matched, {unresolved} unmanaged"
+                    "Identified sources: {resolved} matched, {unresolved} unmanaged"
                 ));
                 let _ = w.ev.send(Ev::EnrichDone {
                     resolved,
@@ -2308,7 +2623,7 @@ async fn dispatch(w: &mut Worker, cmd: Cmd, last_check: &mut i64) -> Dispatch {
                     if auto_apply && !apply_all {
                         w.log(format!("auto-update: {} addon(s)", targets.len()));
                     }
-                    w.do_apply(targets).await;
+                    w.do_apply(targets, cmd_rx).await;
                 }
                 *last_check = now_unix();
             }
@@ -2346,7 +2661,7 @@ async fn dispatch(w: &mut Worker, cmd: Cmd, last_check: &mut i64) -> Dispatch {
                 })
             });
             match info {
-                Some(i) => w.do_apply(vec![i]).await,
+                Some(i) => w.do_apply(vec![i], cmd_rx).await,
                 None => w.do_install_existing(key).await,
             }
         }
@@ -2357,6 +2672,7 @@ async fn dispatch(w: &mut Worker, cmd: Cmd, last_check: &mut i64) -> Dispatch {
             name,
             channel,
         } => w.do_install_new(provider, external_id, name, channel).await,
+        Cmd::InstallLocalZip(path) => w.do_install_local_zip(path).await,
         Cmd::InstallUrl(url) => match parse_install_url(&w.ctx, &url).await {
             Ok((provider, external_id, name)) => {
                 w.do_install_new(provider, external_id, name, None).await
@@ -2428,14 +2744,8 @@ async fn dispatch(w: &mut Worker, cmd: Cmd, last_check: &mut i64) -> Dispatch {
             let path = AppConfig::config_path(&w.data_dir);
             w.do_save_config(*new_cfg, &path);
         }
-        Cmd::SaveUiConfig {
-            scale,
-            window_w,
-            window_h,
-            sort,
-            discover_sort,
-        } => {
-            w.do_save_ui(scale, window_w, window_h, sort, discover_sort);
+        Cmd::SaveUiConfig(patch) => {
+            w.do_save_ui(*patch);
         }
         Cmd::CheckAppUpdate => w.do_check_app_update(true).await,
         Cmd::SelfUpdate => w.do_self_update(),
@@ -2477,6 +2787,26 @@ async fn dispatch(w: &mut Worker, cmd: Cmd, last_check: &mut i64) -> Dispatch {
                     std::thread::sleep,
                 );
                 let _ = ev.send(Ev::ClipboardText { target, result });
+            });
+        }
+        Cmd::ClipboardWrite { text, feedback } => {
+            // AF-PR3A (review point 4): the copy half of the clipboard seam,
+            // same blocking-task discipline as the read (the UI thread never
+            // touches arboard). Every attempt opens the clipboard fresh -
+            // the recovery the one-shot egui output path never gets.
+            let driver = w.clipboard.clone();
+            let ev = w.ev.clone();
+            tokio::task::spawn_blocking(move || {
+                let result = clipboard_write_with_retry(
+                    driver.as_ref(),
+                    &text,
+                    CLIPBOARD_ATTEMPTS,
+                    std::thread::sleep,
+                );
+                if result.is_err() {
+                    tracing::warn!("clipboard write failed: {result:?}");
+                }
+                let _ = ev.send(Ev::ClipboardWritten { feedback, result });
             });
         }
     }
@@ -2796,17 +3126,23 @@ mod tests {
         let mut cfg = AppConfig::default();
         let before = cfg.clone();
         assert!(
-            !apply_ui_config(&mut cfg, None, None, None, None, None),
+            !apply_ui_config(
+                &mut cfg,
+                UiPatch {
+                    ..Default::default()
+                }
+            ),
             "empty delta = no change"
         );
         assert_eq!(cfg, before);
         assert!(apply_ui_config(
             &mut cfg,
-            Some(1.25),
-            Some(900.0),
-            Some(600.0),
-            None,
-            None
+            UiPatch {
+                scale: Some(1.25),
+                window_w: Some(900.0),
+                window_h: Some(600.0),
+                ..Default::default()
+            }
         ));
         assert_eq!(cfg.ui.scale, 1.25);
         assert_eq!((cfg.ui.window_w, cfg.ui.window_h), (900.0, 600.0));
@@ -2814,16 +3150,25 @@ mod tests {
         // clamped exactly like the ini parser
         assert!(apply_ui_config(
             &mut cfg,
-            Some(9.0),
-            Some(-5.0),
-            Some(99000.0),
-            None,
-            None
+            UiPatch {
+                scale: Some(9.0),
+                window_w: Some(-5.0),
+                window_h: Some(99000.0),
+                ..Default::default()
+            }
         ));
         assert_eq!(cfg.ui.scale, 2.5);
         assert_eq!((cfg.ui.window_w, cfg.ui.window_h), (600.0, 8000.0));
         assert!(
-            !apply_ui_config(&mut cfg, Some(2.5), Some(600.0), Some(8000.0), None, None),
+            !apply_ui_config(
+                &mut cfg,
+                UiPatch {
+                    scale: Some(2.5),
+                    window_w: Some(600.0),
+                    window_h: Some(8000.0),
+                    ..Default::default()
+                }
+            ),
             "same values = no write"
         );
     }
@@ -2836,11 +3181,11 @@ mod tests {
         let mut cfg = AppConfig::default();
         assert!(apply_ui_config(
             &mut cfg,
-            None,
-            None,
-            None,
-            Some((2, false)),
-            Some((1, true))
+            UiPatch {
+                sort: Some((2, false)),
+                discover_sort: Some((1, true)),
+                ..Default::default()
+            }
         ));
         assert_eq!((cfg.ui.sort_col, cfg.ui.sort_dir), (2, false));
         assert_eq!(
@@ -2850,22 +3195,22 @@ mod tests {
         assert!(
             !apply_ui_config(
                 &mut cfg,
-                None,
-                None,
-                None,
-                Some((2, false)),
-                Some((1, true))
+                UiPatch {
+                    sort: Some((2, false)),
+                    discover_sort: Some((1, true)),
+                    ..Default::default()
+                }
             ),
             "same sort = no write"
         );
         // out-of-range column clamps to the last sortable column
         assert!(apply_ui_config(
             &mut cfg,
-            None,
-            None,
-            None,
-            Some((99, true)),
-            Some((99, false))
+            UiPatch {
+                sort: Some((99, true)),
+                discover_sort: Some((99, false)),
+                ..Default::default()
+            }
         ));
         assert_eq!(cfg.ui.sort_col, UI_SORT_COL_MAX);
         assert_eq!(cfg.ui.discover_sort_col, UI_SORT_COL_MAX);
@@ -3072,11 +3417,11 @@ mod tests {
         store.write_overrides(&mut worker_cfg);
         assert!(apply_ui_config(
             &mut worker_cfg,
-            None,
-            Some(1200.0),
-            Some(700.0),
-            None,
-            None
+            UiPatch {
+                window_w: Some(1200.0),
+                window_h: Some(700.0),
+                ..Default::default()
+            }
         ));
         let tmp = tempfile::tempdir().unwrap();
         let path = addons_forever_core::config::AppConfig::config_path(tmp.path());
@@ -3856,8 +4201,8 @@ mod p3c_frame_budget {
     use addons_forever_core::store::AddonState;
 
     use super::{
-        clipboard_read_with_retry, run_inner, ClipboardDriver, Cmd, DialogDriver, DialogOutcome,
-        DialogPurpose, Ev, CLIPBOARD_ATTEMPTS, CLIPBOARD_RETRY_MS,
+        clipboard_read_with_retry, clipboard_write_with_retry, run_inner, ClipboardDriver, Cmd,
+        DialogDriver, DialogOutcome, DialogPurpose, Ev, CLIPBOARD_ATTEMPTS, CLIPBOARD_RETRY_MS,
     };
     use crate::app::{apply_state_patch, filter_addons, AppGui};
 
@@ -4198,6 +4543,9 @@ mod p3c_frame_budget {
                     Ok("text".into())
                 }
             }
+            fn try_write(&self, _text: &str) -> Result<(), String> {
+                Ok(())
+            }
         }
         // fails 3x, succeeds on the 4th try
         let d = Flaky {
@@ -4242,16 +4590,206 @@ mod p3c_frame_budget {
             fn try_read(&self) -> Result<String, String> {
                 Ok("  https://github.com/a/b  ".into())
             }
+            fn try_write(&self, _text: &str) -> Result<(), String> {
+                Ok(())
+            }
         }
         let mut rig = boot_with(1, None, Some(Arc::new(FakeClipboard))).await;
         rig.cmd_tx
             .send(Cmd::ClipboardRead {
-                target: ClipboardTarget::DiscoverUrl,
+                target: ClipboardTarget::SettingsDir,
             })
             .expect("send");
         let (target, result) = next_clip(&mut rig).await;
-        assert_eq!(target, ClipboardTarget::DiscoverUrl);
+        assert_eq!(target, ClipboardTarget::SettingsDir);
         assert_eq!(result.as_deref(), Ok("  https://github.com/a/b  "));
+    }
+
+    /// AF-PR3C (item 3): the PASTE BRIDGE target rides the same fresh-handle
+    /// seam read (retry budget, the ARC-99 driver) - the paste gesture is
+    /// answered by the OS clipboard FIRST, on the worker, off the UI thread.
+    #[tokio::test]
+    async fn the_paste_bridge_reads_the_os_through_the_seam() {
+        use super::ClipboardTarget;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering::SeqCst;
+        struct Counted {
+            reads: AtomicUsize,
+        }
+        impl ClipboardDriver for Counted {
+            fn try_read(&self) -> Result<String, String> {
+                self.reads.fetch_add(1, SeqCst);
+                Ok("external text".into())
+            }
+            fn try_write(&self, _text: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let clip = Arc::new(Counted {
+            reads: AtomicUsize::new(0),
+        });
+        let mut rig = boot_with(1, None, Some(clip.clone())).await;
+        rig.cmd_tx
+            .send(Cmd::ClipboardRead {
+                target: ClipboardTarget::Bridge,
+            })
+            .expect("send");
+        let (target, result) = next_clip(&mut rig).await;
+        assert_eq!(target, ClipboardTarget::Bridge);
+        assert_eq!(result.as_deref(), Ok("external text"));
+        assert!(clip.reads.load(SeqCst) >= 1, "the OS read ran");
+    }
+
+    /// AF-PR3A (review point 4): the write retry budget, clock-free (the read
+    /// gate's sibling): a transiently locked clipboard recovers within the
+    /// budget; an exhausted budget reports the LAST error (never swallowed).
+    #[test]
+    fn clipboard_write_retry_budget_recovers_and_reports() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering::SeqCst;
+        struct FlakyWrite {
+            fails: usize,
+            writes: AtomicUsize,
+            seen: std::sync::Mutex<Vec<String>>,
+        }
+        impl ClipboardDriver for FlakyWrite {
+            fn try_read(&self) -> Result<String, String> {
+                Err("not used".into())
+            }
+            fn try_write(&self, text: &str) -> Result<(), String> {
+                let n = self.writes.fetch_add(1, SeqCst);
+                self.seen.lock().unwrap().push(text.to_string());
+                if n < self.fails {
+                    Err(format!("held #{n}"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        // fails 3x, succeeds on the 4th try (the Windows "momentarily
+        // occupied" recovery - the silent-no-op class)
+        let d = FlakyWrite {
+            fails: 3,
+            writes: AtomicUsize::new(0),
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        let mut pauses: Vec<Duration> = Vec::new();
+        let r = clipboard_write_with_retry(&d, "log lines", CLIPBOARD_ATTEMPTS, |p| pauses.push(p));
+        assert_eq!(r, Ok(()));
+        assert_eq!(d.writes.load(SeqCst), 4, "3 retries + the success");
+        assert_eq!(pauses.len(), 3, "a pause between the failed attempts");
+        assert!(pauses
+            .iter()
+            .all(|p| *p == Duration::from_millis(CLIPBOARD_RETRY_MS)));
+        assert_eq!(
+            *d.seen.lock().unwrap(),
+            vec!["log lines"; 4],
+            "every attempt carries the full text"
+        );
+        // exhausted budget: the LAST error is returned for the UI to surface
+        let d = FlakyWrite {
+            fails: 99,
+            writes: AtomicUsize::new(0),
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        let mut pauses: Vec<Duration> = Vec::new();
+        let r = clipboard_write_with_retry(&d, "x", CLIPBOARD_ATTEMPTS, |p| pauses.push(p));
+        assert_eq!(r, Err("held #11".into()));
+        assert_eq!(d.writes.load(SeqCst), CLIPBOARD_ATTEMPTS);
+        assert_eq!(
+            pauses.len(),
+            CLIPBOARD_ATTEMPTS - 1,
+            "no sleep after the last try"
+        );
+    }
+
+    /// AF-PR3A (review point 4): the copy-log smoke - a `Cmd::ClipboardWrite`
+    /// round-trips through the REAL command loop (fake driver): the text
+    /// reaches the clipboard seam and the feedback rides the result back to
+    /// the UI. On Windows this is the path that replaces the silent no-op.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn copy_log_smoke_writes_through_the_command_loop() {
+        use super::CopyFeedback;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering::SeqCst;
+        struct RecordingClipboard {
+            writes: AtomicUsize,
+            last: std::sync::Mutex<String>,
+        }
+        impl ClipboardDriver for RecordingClipboard {
+            fn try_read(&self) -> Result<String, String> {
+                Err("not used".into())
+            }
+            fn try_write(&self, text: &str) -> Result<(), String> {
+                self.writes.fetch_add(1, SeqCst);
+                *self.last.lock().unwrap() = text.to_string();
+                Ok(())
+            }
+        }
+        let clip = Arc::new(RecordingClipboard {
+            writes: AtomicUsize::new(0),
+            last: std::sync::Mutex::new(String::new()),
+        });
+        let mut rig = boot_with(1, None, Some(clip.clone())).await;
+        let text = "scan done (1 addons)\nlog copied test line".to_string();
+        rig.cmd_tx
+            .send(Cmd::ClipboardWrite {
+                text: text.clone(),
+                feedback: CopyFeedback::PushLog("log copied to clipboard (2 lines)".into()),
+            })
+            .expect("send");
+        let (feedback, result) = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Ev::ClipboardWritten { feedback, result } =
+                    rig.ev_rx.recv().await.expect("worker alive")
+                {
+                    return (feedback, result);
+                }
+            }
+        })
+        .await
+        .expect("clipboard write result");
+        assert_eq!(result, Ok(()), "the copy must not be a silent no-op");
+        assert_eq!(
+            feedback,
+            CopyFeedback::PushLog("log copied to clipboard (2 lines)".into())
+        );
+        assert_eq!(clip.writes.load(SeqCst), 1);
+        assert_eq!(*clip.last.lock().unwrap(), text, "the full text arrives");
+        // and a failing clipboard reports (never swallows) through the loop
+        struct Held;
+        impl ClipboardDriver for Held {
+            fn try_read(&self) -> Result<String, String> {
+                Err("n/a".into())
+            }
+            fn try_write(&self, _text: &str) -> Result<(), String> {
+                Err("clipboard occupied".into())
+            }
+        }
+        let mut rig2 = boot_with(1, None, Some(Arc::new(Held))).await;
+        rig2.cmd_tx
+            .send(Cmd::ClipboardWrite {
+                text: "trace".into(),
+                feedback: CopyFeedback::Toast("copied to clipboard".into()),
+            })
+            .expect("send");
+        let (feedback, result) = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                if let Ev::ClipboardWritten { feedback, result } =
+                    rig2.ev_rx.recv().await.expect("worker alive")
+                {
+                    return (feedback, result);
+                }
+            }
+        })
+        .await
+        .expect("clipboard write result");
+        assert_eq!(
+            result,
+            Err("clipboard occupied".into()),
+            "surfaced, not swallowed"
+        );
+        assert_eq!(feedback, CopyFeedback::Toast("copied to clipboard".into()));
     }
 
     /// The BASELINE event emission (chain tip worker.rs:425-431): the FULL
@@ -4499,6 +5037,77 @@ mod p3c_frame_budget {
         assert!(
             store.iter().any(|a| a.key == k0 && a.ignored),
             "the mutated rows are in the applied store"
+        );
+    }
+}
+
+/// AF-UI2-C1 (AFUI-1b): the apply-loop Stop drain, pure.
+#[cfg(test)]
+mod af_ui2c1_apply_stop_tests {
+    use super::{drain_apply_stop, Cmd};
+    use tokio::sync::mpsc;
+
+    #[test]
+    fn stop_is_reported_and_the_rest_of_the_queue_is_forwarded_in_order() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
+        let (fwd_tx, mut fwd_rx) = mpsc::unbounded_channel::<Cmd>();
+        tx.send(Cmd::Check).unwrap();
+        tx.send(Cmd::Stop).unwrap();
+        tx.send(Cmd::Rescan).unwrap();
+        assert!(drain_apply_stop(&mut rx, &fwd_tx), "the Stop is seen");
+        assert!(
+            !drain_apply_stop(&mut rx, &fwd_tx),
+            "one Stop per drain is enough"
+        );
+        assert!(
+            matches!(fwd_rx.try_recv(), Ok(Cmd::Check)),
+            "Check forwarded first"
+        );
+        assert!(
+            matches!(fwd_rx.try_recv(), Ok(Cmd::Rescan)),
+            "Rescan forwarded after"
+        );
+        assert!(fwd_rx.try_recv().is_err(), "nothing else is forwarded");
+    }
+
+    #[test]
+    fn an_empty_queue_is_not_a_stop() {
+        let (_tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
+        let (fwd_tx, _fwd_rx) = mpsc::unbounded_channel::<Cmd>();
+        assert!(!drain_apply_stop(&mut rx, &fwd_tx));
+    }
+}
+
+// AF-UI2-C3 (AFUI-19): the dropped-local-zip store row lands in the
+// `local:` family (checks skip it; the source is the archive, not a feed).
+#[cfg(test)]
+mod af_ui2c3_local_zip_tests {
+    use super::*;
+
+    #[test]
+    fn the_local_zip_row_joins_the_local_family() {
+        let ext = "local:bags";
+        let key = AddonState::key(ProviderKind::Zip, ext);
+        assert_eq!(key, "zip:local:bags");
+        // the local family: unmanaged label + checks skip it (update.rs)
+        assert!(ext.starts_with("local:"));
+    }
+
+    #[test]
+    fn the_dropped_archive_file_carries_the_stem_as_version_and_no_hashes() {
+        let f = local_zip_file(
+            "bags.zip",
+            "bags",
+            std::path::Path::new("/tmp/bags.zip"),
+            1234,
+        );
+        assert_eq!(f.version, "bags");
+        assert_eq!(f.file_name, "bags.zip");
+        assert_eq!(f.url, "file:///tmp/bags.zip");
+        assert_eq!(f.size, Some(1234));
+        assert!(
+            f.md5.is_none() && f.sha1.is_none(),
+            "a local file has no published hashes"
         );
     }
 }

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="360" font-family="system-ui, sans-serif" font-size="13">
+  <rect width="900" height="360" fill="#ffffff"/>
+  <text x="20" y="26" font-size="16" font-weight="bold">AF-PR3C item 4 — toolbar placement: inside My Addons, under the tab strip (gate probe: the_toolbar_paints_at_the_top_of_my_addons_only)</text>
+
+  <!-- BEFORE -->
+  <text x="20" y="58" font-weight="bold" fill="#b00020">BEFORE (round 2: the toolbar row hides on the other tabs — "it just becomes blank ... obviously not what I meant")</text>
+  <g transform="translate(20,70)" font-size="11">
+    <rect x="0" y="0" width="410" height="112" fill="#fff" stroke="#d8dbe0"/>
+    <rect x="2" y="2" width="406" height="22" fill="#e8eaee"/>
+    <text x="10" y="17">Discover | Settings | Log | Help  (non-Addons tabs)</text>
+    <rect x="2" y="26" width="406" height="22" fill="#f8c9c9"/>
+    <text x="10" y="41" fill="#7a0000">GLOBAL HEADER ROW: blank (the toolbar slot, hidden)</text>
+    <rect x="2" y="50" width="406" height="60" fill="#f2f3f5"/>
+    <text x="10" y="70" fill="#666">tab content starts below the blank band</text>
+  </g>
+
+  <!-- AFTER -->
+  <text x="470" y="58" font-weight="bold" fill="#0a7a2f">AFTER (the toolbar is the Addons tab's first content row)</text>
+  <g transform="translate(470,70)" font-size="11">
+    <rect x="0" y="0" width="410" height="150" fill="#fff" stroke="#d8dbe0"/>
+    <rect x="2" y="2" width="406" height="22" fill="#e8eaee"/>
+    <text x="10" y="17">My Addons | Discover | Settings | Log | Help</text>
+    <rect x="2" y="26" width="406" height="22" fill="#c9f2d4"/>
+    <text x="10" y="41" fill="#0a5a24">Scan · Check updates · Update all · filter   (toolbar_row, tab content)</text>
+    <rect x="2" y="50" width="406" height="16" fill="#eef0f4"/>
+    <text x="10" y="62" fill="#666">bulk band + table ...</text>
+    <text x="10" y="82" font-size="10" fill="#0a7a2f">other tabs: content starts directly under the tab strip — no blank band (probe)</text>
+    <text x="10" y="98" font-size="10" fill="#0a7a2f">header keeps only the app-wide layer: phase + Stop + flavor/offline</text>
+    <text x="10" y="114" font-size="10" fill="#0a7a2f">Ctrl+F lands on My Addons and focuses the toolbar filter</text>
+    <text x="10" y="130" font-size="10" fill="#0a7a2f">header source scan: no Scan / Check updates / Update all / filter verbs</text>
+  </g>
+  <text x="20" y="330" fill="#444">Gates: top_bar source carries no toolbar verbs; real-paint probes assert the toolbar rows above the table header on</text>
+  <text x="20" y="346" fill="#444">My Addons and absent (no ghost toolbar) on Discover / Settings / Log / Help.</text>
+</svg>

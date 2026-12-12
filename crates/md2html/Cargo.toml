@@ -1,0 +1,9 @@
+[package]
+name = "md2html"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Offline Markdown -> HTML renderer for the release pipeline (AF-PR3B item 7)"
+
+[dependencies]

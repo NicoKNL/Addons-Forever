@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="420" font-family="system-ui, sans-serif" font-size="13">
+  <rect width="860" height="420" fill="#ffffff"/>
+  <text x="20" y="26" font-size="16" font-weight="bold">AF-PR3B item 4 — Discover grid alignment (real-frame probe: af_pr3b_discover_alignment_tests, 820/1280/2560 x ppp 1/1.5/2)</text>
+
+  <text x="20" y="56" font-weight="bold" fill="#b00020">BEFORE (head 040d68c, measured at 820 px @1.0): fields at 184 vs 119.7, headers +8 pt, numbers ragged right</text>
+  <g transform="translate(20,66)" font-size="11">
+    <rect width="820" height="26" fill="#eef4fa"/>
+    <rect x="2" y="6" width="160" height="14" fill="none" stroke="#89a"/><text x="8" y="17">CurseForge</text>
+    <rect x="169" y="6" width="540" height="14" fill="#fff" stroke="#89a"/><text x="176" y="17" fill="#999">search addons&#8230;</text>
+    <rect x="716" y="6" width="84" height="14" fill="#cfe0f0" stroke="#89a"/><text x="738" y="17">Search</text>
+    <rect y="30" width="820" height="26" fill="#eef4fa"/>
+    <text x="2" y="47">Install from URL:</text>
+    <rect x="112" y="36" width="540" height="14" fill="#fff" stroke="#89a"/><text x="119" y="47" fill="#999">github.com/&#8230;</text>
+    <rect x="659" y="36" width="74" height="14" fill="#cfe0f0" stroke="#89a"/><text x="676" y="47">Install</text>
+    <text x="750" y="47" fill="#b00020">&#8592; 74 vs 84</text>
+    <rect y="60" width="820" height="18" fill="#e6ebf1"/>
+    <text x="10" y="73" fill="#b00020">Addon</text><text x="317" y="73" fill="#b00020">Author</text><text x="564" y="73" fill="#b00020">Size</text><text x="625" y="73" fill="#b00020">Downloads</text>
+    <text x="10" y="88">Addon Number 3</text><text x="309" y="88">Some Author</text><text x="556" y="88">12.0 MB</text><text x="617" y="88">370k</text>
+    <text x="700" y="88" fill="#b00020">headers +8; digits end ragged</text>
+  </g>
+
+  <text x="20" y="182" font-weight="bold" fill="#0a7a2f">AFTER: one label column (combo / label share DISCOVER_LABEL_W 160), one action column (DISCOVER_ACTION_W 84), headers at the cells' text edge, numeric columns share a right edge</text>
+  <g transform="translate(20,192)" font-size="11">
+    <rect width="820" height="26" fill="#eef4fa"/>
+    <rect x="2" y="6" width="160" height="14" fill="none" stroke="#5a7"/><text x="8" y="17">CurseForge</text>
+    <rect x="169" y="6" width="559" height="14" fill="#fff" stroke="#5a7"/><text x="176" y="17" fill="#999">search addons&#8230;</text>
+    <rect x="735" y="6" width="84" height="14" fill="#cfe0f0" stroke="#5a7"/><text x="757" y="17">Search</text>
+    <rect y="30" width="820" height="26" fill="#eef4fa"/>
+    <rect x="2" y="36" width="160" height="14" fill="#f7e9c9" stroke="#5a7"/><text x="4" y="47">Install from URL:</text>
+    <rect x="169" y="36" width="559" height="14" fill="#fff" stroke="#5a7"/><text x="176" y="47" fill="#999">github.com/&#8230;</text>
+    <rect x="735" y="36" width="84" height="14" fill="#cfe0f0" stroke="#5a7"/><text x="758" y="47">Install</text>
+    <line x1="169" y1="0" x2="169" y2="56" stroke="#0a7a2f" stroke-dasharray="3 3"/>
+    <line x1="735" y1="0" x2="735" y2="56" stroke="#0a7a2f" stroke-dasharray="3 3"/>
+    <line x1="819" y1="0" x2="819" y2="56" stroke="#0a7a2f" stroke-dasharray="3 3"/>
+    <rect y="60" width="820" height="18" fill="#e6ebf1"/>
+    <text x="2" y="73" fill="#0a7a2f">Addon</text><text x="285" y="73" fill="#0a7a2f">Author</text><text x="448" y="73" fill="#0a7a2f">Size</text><text x="510" y="73" fill="#0a7a2f">Downloads</text>
+    <text x="2" y="88">Addon Number 3</text><text x="285" y="88">Some Author</text><text x="440" y="88" text-anchor="end">12.0 MB</text><text x="510" y="88" text-anchor="end">370k</text>
+    <line x1="448" y1="60" x2="448" y2="92" stroke="#0a7a2f" stroke-dasharray="3 3"/>
+    <line x1="510" y1="60" x2="510" y2="92" stroke="#0a7a2f" stroke-dasharray="3 3"/>
+    <text x="700" y="88" fill="#0a7a2f">header = cell left x; numbers right-aligned</text>
+  </g>
+  <text x="20" y="316" fill="#444">Probe asserts (per width 820/1280/2560 x ppp 1.0/1.5/2.0, from the painted galleys): search-field text left == URL-field</text>
+  <text x="20" y="334" fill="#444">text left; Search center == Install center; Addon/Author/Updated header left == body left; Size/Downloads header right ==</text>
+  <text x="20" y="352" fill="#444">body right; Install header at the cell edge with the button's constant 8 pt glyph inset (was: centered, inset 50).</text>
+  <text x="20" y="392" font-size="11" fill="#888">header_cell now paints its label by hand (the framed button centered it); the sort click target, caret, underline and a11y names are unchanged.</text>
+</svg>

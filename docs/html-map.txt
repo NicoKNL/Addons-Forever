@@ -1,0 +1,2 @@
+README.md	dist/payload/README.html
+PRIVACY.md	dist/payload/PRIVACY.html

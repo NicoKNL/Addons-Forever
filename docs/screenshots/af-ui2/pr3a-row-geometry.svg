@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="420" viewBox="0 0 1160 420" font-family="sans-serif">
+  <rect width="1160" height="420" fill="#fff"/>
+  <text x="20" y="28" font-size="16" font-weight="bold" fill="#111">AF-PR3A addon-row geometry — Windows UI font (line box ≈ 1.30 × pt), Comfortable, scale 1, pt units</text>
+
+  <!-- BEFORE panel -->
+  <g transform="translate(20,50)">
+    <text x="0" y="-8" font-size="13" font-weight="bold" fill="#a11">BEFORE — fixed 43 pt row (sub-line overflows the row)</text>
+    <rect x="0" y="0" width="520" height="22" fill="#eee" stroke="#333"/>
+    <text x="8" y="15" font-size="11" fill="#333">header bar (22 pt)</text>
+    <rect x="0" y="22" width="520" height="43" fill="#fafafa" stroke="#333"/>
+    <text x="272" y="48" font-size="10" fill="#666" text-anchor="end">row box 43 pt</text>
+    <!-- content: margin 2 + name 20.18 + gap 5 + sub 17.58 = ends at 44.76 > 43 -->
+    <rect x="66" y="24" width="300" height="20.18" fill="#111"/>
+    <text x="374" y="38" font-size="10" fill="#333">name 20.2 (15.5 pt × 1.30)</text>
+    <rect x="66" y="49.18" width="260" height="17.58" fill="#888"/>
+    <text x="334" y="62" font-size="10" fill="#a11">sub-line 17.6</text>
+    <line x1="0" y1="65" x2="520" y2="65" stroke="#a11" stroke-width="2"/>
+    <text x="66" y="78" font-size="10" fill="#a11">sub-line bottom 44.8 pt — 1.8 pt + margin painted OVER the row boundary: clipped descenders, collides with the next row</text>
+    <!-- header gap -->
+    <rect x="66" y="22.1" width="300" height="2" fill="#26c"/>
+    <text x="0" y="94" font-size="10" fill="#26c">first row name sits 2 pt (cell margin) below the header bar — "too close to the headers"</text>
+  </g>
+
+  <!-- AFTER panel -->
+  <g transform="translate(600,50)">
+    <text x="0" y="-8" font-size="13" font-weight="bold" fill="#070">AFTER — measured row (row_stack_h: name + gap + sub + VPAD), header gap on the first row</text>
+    <rect x="0" y="0" width="520" height="22" fill="#eee" stroke="#333"/>
+    <text x="8" y="15" font-size="11" fill="#333">header bar (22 pt)</text>
+    <!-- first row: 6 pt header gap rides the row height -->
+    <rect x="0" y="22" width="520" height="62.76" fill="#eef7ee" stroke="#333"/>
+    <text x="272" y="112" font-size="10" fill="#070" text-anchor="end">first row 56.8 + 6.0 gap</text>
+    <rect x="0" y="84.76" width="520" height="56.76" fill="#fafafa" stroke="#333"/>
+    <text x="272" y="150" font-size="10" fill="#666" text-anchor="end">row 56.8 pt = stack 42.8 + VPAD 14</text>
+    <rect x="66" y="28" width="300" height="20.18" fill="#111"/>
+    <rect x="66" y="53.18" width="260" height="17.58" fill="#888"/>
+    <line x1="0" y1="84.76" x2="520" y2="84.76" stroke="#070" stroke-width="2" stroke-dasharray="4 3"/>
+    <text x="66" y="80" font-size="10" fill="#070">content ends 44.8 pt below row top: 12 pt of slack — sub-line fully inside, descenders intact</text>
+    <text x="0" y="176" font-size="10" fill="#26c">first row name starts 8 pt below the header (HEADER_GAP 6 + margin 2); tokens: row::HEADER_GAP=6, VPAD=14, ITEM_Y=5, sub Small+0.5 weak ink (AA)</text>
+    <text x="0" y="192" font-size="10" fill="#26c">DejaVu (Linux/CI, line box 1.16): measured stack 38.8 + 14 = 52.8 pt (floor 43, so 52.8); Windows: 42.8 + 14 = 56.8 — the row always fits its content</text>
+  </g>
+
+  <!-- Remove affordance note -->
+  <g transform="translate(20,270)">
+    <text x="0" y="0" font-size="13" font-weight="bold" fill="#111">Remove affordance — hide rule (point 2)</text>
+    <text x="0" y="20" font-size="11" fill="#333">BEFORE: window width ≥ 1700 pt (REMOVE_INLINE_MIN_W) — verb hidden at 1440 pt while the Actions cell (~305 pt floor + stretch) had room.</text>
+    <text x="0" y="38" font-size="11" fill="#333">AFTER: inline while the cell's remaining width fits the measured "Remove" button (text + 2×BTN_PAD_X + CELL_X, live font); the `.`-menu is the true-overflow path.</text>
+    <text x="0" y="56" font-size="11" fill="#333">Sweep (model): room 64/84/400 pt keep the verb inline at scale 1–2.5 (room scaled with the zoom budget); a cramped cell (room &lt; box) folds it — never clips.</text>
+    <text x="0" y="82" font-size="10" fill="#666">Schematic drawn from the gate-probe numbers (tabs.rs af_pr3a_tests), Windows font line-box class; the pixel re-verification is the next test drive on x86_64-pc-windows-msvc.</text>
+  </g>
+</svg>

@@ -9,12 +9,54 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 The AF chain since v0.3.11 (AF-IMP-1, AF-IMP-2, AF-UX3, AF-PERF, AF-P3-a,
-AF-P3-b, AF-P3-c, AF-FIX, AF-IMP4, AF-PR2A-1), built and verified locally; the
-offline suite is 312 tests (181 core + 131 GUI) with 12 ignored live/profiling
-tests.
+AF-P3-b, AF-P3-c, AF-FIX, AF-IMP4, AF-PR2A, AF-PR3A, AF-PR3B, AF-PR3C), built and
+verified locally; the offline suite is 510 tests (191 core + 310 GUI
++ 9 md2html) with 12 ignored live/profiling tests.
 
 ### Added
 
+- AF-PR3C (review round 3): update detection on community version
+  strings. The version comparator grew two ordering classes the real
+  releases need: the WoW-style trailing ` letter` suffix (`1.0.7 c` reads
+  as `1.0.7c`, so `1.0.7 d` is an update over `1.0.7 c`) and semver
+  prerelease precedence (alpha < beta < rc, numerically padded; a
+  prerelease orders BELOW the release of the same core). A prerelease
+  file that is a genuine update is never dropped: the check escalates to
+  the beta/alpha channel when that target is strictly newer than the
+  channel pick and a real update over the installed version (AuctionMaster
+  11.9.3 -> 12.0.0-beta1 IS an available update for this audience), and
+  the Available cell marks it with a `beta` chip. Product-word-prefixed
+  versions (`forever-0.8.2` -> `auxForever 0.10.1`) parse past the prefix.
+  The three owner-cited cases are named fixtures through the comparator,
+  the update rule and the live check loop.
+- AF-PR3C (review round 3): the OS clipboard bridge, bidirectional.
+  Every copy output (selection Ctrl+C in fields and selectable labels,
+  Copy log, hovered-line copy, Copy trace) writes through the
+  fresh-handle arboard seam (retry budget, confirmed/failed report) AND
+  pushes into egui's clipboard; every paste gesture (Ctrl/Cmd+V on any
+  paste target) first reads the SYSTEM clipboard through the seam and
+  delivers it as a Paste event (deduped against a working native path),
+  so content crosses the application boundary in both directions on
+  Windows, unchanged on macOS/Linux.
+- AF-PR3C (review round 3): the release documents are exactly the two
+  the owner named - README and PRIVACY, rendered to DARK MODE HTML and
+  shipped in the payload INSTEAD of the markdown variants (the round-2
+  8-page html/ tree is retired; CHANGELOG, HELP, KEYBOARD and the specs
+  stay markdown in the repo). The `check` gate asserts the scope, the
+  heading fidelity and the dark stylesheet.
+- AF-PR3B: a Help tab (after Log, `Alt+5`) - app documentation written for
+  the player: a getting-started list, how scan/check/update/remove work,
+  the full keyboard-shortcut table (the accelerators' authoritative in-app
+  copy, retired from Settings), the GitHub project page (opens in the
+  browser) and a live version line. The content ships as `docs/HELP.md`,
+  embedded at build time and rendered by a structured parser (`help.rs`),
+  so the docs file and the tab cannot drift.
+- AF-PR3B: `crates/md2html` - a deterministic, offline Markdown -> HTML
+  renderer (a workspace crate, no dependencies). The release pipeline
+  renders every shipped markdown file (README, CHANGELOG, PRIVACY,
+  THIRD-PARTY-NOTICES, HELP, KEYBOARD, the specs) to HTML as part of the
+  build; the HTML ships in the artifacts, and a `check` mode is the CI
+  gate (each HTML exists; its heading sequence matches its source).
 - Headless CLI machine surface (`cli.rs`): `--json` on scan, list, check,
   update, install, uninstall, search, changelog, flags, export (manifest to
   stdout) and selfupdate check; stable exit codes (0 ok, 1 fatal, 2 offline-gate
@@ -74,9 +116,169 @@ tests.
   when the count is unknown.
 - Unmanaged addons read "Unmanaged (local folder)" in the Source column and
   tooltip (AF-P3-b spec 5) - "Zip URL" was never true for them.
+- AF-UI2-C1 state truth (AFUI-1/2/3): installs run behind a busy guard -
+  the top bar shows `Updating x/N` + Stop during downloads/installs and
+  Scan / Check / Update-all (buttons AND accelerators) are gated, with a
+  cooperative Stop that ends the batch between addons (never mid-swap) and
+  reports "Update stopped: x of N installed"; the header renders its own
+  phase (the chained check says "Checking", not "Enriching"); flow-level
+  failures (search, install-URL, restart) get a persistent dismissible
+  banner with focus-on-fire, `check incomplete` became a
+  "k sources failed - results may be stale" warning opening a per-source
+  popover, and toasts gained an info/error tone channel (WCAG 2.2.1).
+- AF-UI2-C1 R-1 row layout: measured, font-scaled row heights (the fixed
+  38 px row clipped the two-line addon row at every zoom); the toolbar,
+  header, top bar and Discover budgets carry the font scale; the ellipsized
+  version is a content floor and no column drops below the ellipsis budget.
+- AF-UI2-C2 foundations (AFUI-6/7/13/9/11): the contrast & chrome block -
+  one function, two themes: light-theme overrides (weak text 4.8:1 class,
+  hyperlink rgb(0,102,180) 5.6:1), 1 px visible checkbox/field/dialog frames
+  (was 1.0-1.6:1), a progress fill that clears track and panel in both themes,
+  the progress meter gains a named widget, all blessed by WCAG-ratio tests;
+  design tokens (`design.rs`: spacing, control/row/column constants, type
+  scale - the Button 15 pt vs Body 15.5 pt drift closed, color tones and the
+  theme block; zero layout-math changes, the fill contract keeps its numbers);
+  the vocabulary sweep - `phase_label()` is the ONLY phase vocabulary
+  (List addons / Identify sources / Check updates; the swap phase is
+  `swapping`), `Notes` replaces the row `Log`, Remove/Uninstall/Delete is one
+  word, "Sel" -> "All", "-" -> "unknown", "(s)" -> real plurals, `...` -> `…`;
+  the footer gained the never-checked state, counts describe the filtered
+  view ("24 of 300 addons"); selected rows are tinted (the native selection
+  wash, not only the 16 px checkbox).
+- AF-UI2-C2 keyboard & focus (AFUI-4/5) and high-DPI (R-2): Remove,
+  Set-source and Dependencies are real modals (Tab cannot walk out; Escape
+  via the topmost rule; the destructive confirm never dismisses on a click
+  outside; focus returns to the trigger; Skip is focused when Dependencies
+  opens; Options/Changelog/Trace close on Escape); the addons table gained
+  the arrow-navigated row layer - one focus target per row, visible ring,
+  PageUp/PageDown/Home/End, Space selects, Enter opens Options, scroll
+  follows, Ctrl+F focuses the filter and Escape clears it (docs/KEYBOARD.md
+  and About teach it); the OS DPI scale factor is read (never hardcoded -
+  Windows 125/150/200%), pixel art renders at native resolution with
+  nearest sampling, and the min window is expressed in points (README
+  documents the behavior).
+
+- AF-UI2-C3 P1-P2 sweep (AFUI-8/10/12/14/15/16/17/18/19/20/21/22): the
+  primary verb is the tokenized accent (fill + 1 px outline; "Update all (3)"
+  is no longer pixel-identical to Scan), Stop is the outlined warn control,
+  `widgets.active` gained the pressed step for the action buttons (22 px
+  floor) and the filter `✕` renders only when the filter is not empty;
+  verify-after-update: the batch banner is an action row
+  `[Update all: 38 updated, 2 failed] [Show 2 failed] [Dismiss]` feeding a
+  Failed-only filter chip (composes with the text filter and the
+  selection-prune rule), persistent badges became icon+word chips
+  (`⟳ phase` / `✓ Done` / `⚠ Failed`, 18 -> 62 px behind the AFUI-7 token,
+  resize-matrix measured), failed rows carry the reason as a sub-line
+  (`⚠ download timed out — open Trace`, keyboard/touch reachable) and the
+  row accessible name gained the Available version; the auto-update ini
+  migration gets a one-time consent banner (`[Open Settings] [Got it]`,
+  dismissal persisted in `[ui]` - it never flips the switch); tray moments:
+  the restore-time top banner + the live tray tooltip (`n updates
+  available · last check HH:MM`; `Auto-updated k addons` after a silent
+  apply - NO OS notification, the Owner's privacy line); the status bar
+  got the slot contract (pure `status_slots(w)`: one persistent banner by
+  priority worker > update-ready > apply, the 8 s toast slot, and a bounded
+  `Updating x/N` job slot at the 820 px floor); the bulk toolbar explains
+  its reserved band (inert zero-selection caption, shortened verbs - the
+  strip fits one row from a 430 px window, the reserve caps at 68 px - the
+  reserve mechanism is untouched - on the tinted L3 band); row density
+  variants (Comfortable 43 px measured + Compact 31 px: sub-line -> hover,
+  Actions 305 -> 220 via the `⋯` menu, funding the chips; window-derived,
+  persisted in `[ui]`); skeleton rows replace the pixel art during the
+  first local scan, unenriched cells show a dim `—`, and a 3 px progress
+  rail rides the enrichment cluster (no new reserved width); folders/zips
+  dropped on the window get the confirm overlay (scan-folder / install-zip,
+  latest-wins, ignored while a modal is open - local zips install through
+  the offline pipeline); "Later" on Restart-now is no longer one-way
+  (Settings (2) badge counts the ready swap, Settings row + tray item
+  "Restart to finish update", the re-arm rule intact); checkbox a11y: the
+  header tri-state is encoded in the name (none/some/all), the row name
+  states the selection; tooltip hygiene: one `"{what} — {detail}"` format,
+  hover text on Stop/✕/Clear/dismiss.
+- AF-UI2-C3 P3 sweep: striped rows on the visible token stripe (the dark
+  default was a 1.1:1 dead affordance), delimiter-aware middle-ellipsis
+  (`BlizzThreatPlates…1.4.9`, the budget rule falls back to the old cut
+  where there is no boundary), version DISPLAY normalization closing ARC-6
+  V7 (leading `v` stripped for display; tooltips and a11y keep raw),
+  tokenized settings form widths, the startup logs speak the §3 sentences
+  ("Listed N addons from disk" / "Identified sources: ..." / "Check
+  updates: ..."), every spinner is named, Discover's Install/Web buttons
+  name their target, the two "Dismiss" controls got distinct names, and
+  KEYBOARD.md documents the table's tab-cost depth (egui 0.37 limit; the
+  row-name mitigation ships).
+- AF-UI2-P1 polish series (ARC-63 visual review, P1-1..P1-4 + the full P2
+  tier, P2-3..P2-9), one commit per item on `af-ui-v1`:
+  - P1-1 (the series' most serious): the addon store is RAII-guarded through
+    the render - the filter-to-zero path used to strand the moved-out store,
+    showing `No addons tracked yet` + `0 addons` from frame 2 on until the
+    next Scan; every early return (skeleton, store-empty, filter-empty) now
+    restores, gate-tested by driving real headless frames. The filter-empty
+    state quotes the active filter (`No addons match “{filter}”.`, the
+    40-char ellipsis) and rides a primary `Clear filter` button.
+  - P1-2: the flow banner budgets its label (panel − clusters − dismiss −
+    2x space::M, the R-1 delimiter ellipsis, full text in the AFUI-22
+    tooltip); the mid-glyph clip at 1080 and the unreachable dismiss cross
+    at 820 are gone, the X keeps its full 24x24 target.
+  - P1-3: the four confirms get the scrim (dark alpha-110 / light-60, one
+    token) and the ONE title language (Heading -12 % + small X - the window
+    bars' grammar, dismissal-only); the destructive verb carries the AFUI-8
+    recipe re-inked to the Bad tone (`Remove`, the count in the title, AA
+    label in both themes); Cancel stays the outline verb.
+  - P1-4: the Settings Save row is a pinned bar (Panel::bottom inside the
+    tab, above the global status bar) - `[ Save settings ]` primary +
+    `[ Revert ]` outline, the dirty state weak on the left (`3 unsaved
+    changes` / `saved`); the row that said "press Save settings below" is
+    never below the fold again.
+  - P2 sweep: `Remove` collapses into the row `.`-menu below 1700 pt (the
+    1360-1600 clip band); Discover `Web` goes icon-only (globe, named a11y)
+    at <= 1200 pt; the global filter dims to 55 % alpha off the Add-ons tab
+    and names its target; the zero-selection L3 band drops its frame stroke;
+    the Comfortable row sub-line grows Small +0.5 pt; the Discover empty
+    state offers Try "WeakAuras"; the Trace window sizes to its content
+    (360 pt cap, 480x200 floor).
 
 ### Changed
 
+- AF-PR3B (review round 2): the checkbox-to-name gap - the Addon row's
+  checkbox column is the checkbox's own width (58 -> 22 pt) and the status
+  chip moved behind the name (right-aligned in the Addon cell), so the
+  checkmark and the addon name read as one unit: the gap is exactly the
+  `space::L` token (the pre-fix chain left 117 pt of dead space in front
+  of every name and sub-line). The ARC-92 shared-left-x contract is kept:
+  title and sub-line both paint at the cell's left edge.
+- AF-PR3B: the text-selection scope - only the Log tab, the Changelog
+  window (and the trace it explains) and text fields carry selectable
+  text; labels everywhere else are not selectable (links stay clickable).
+  `Ctrl+C`/`Cmd+C` copies the active selection (text fields and the
+  selectable surfaces) through the worker's clipboard seam - the fresh-
+  handle + retry path - so the copy is confirmed on success and reports
+  `clipboard unavailable` on failure. Never silent, never a no-op.
+- AF-PR3B: the toolbar scope - the Scan / Check updates / Update all /
+  filter row renders only on the My Addons tab (it filtered that tab's
+  list from the start; the P2-5 "inert dim" field is retired with it).
+  The progress phase indicator (spinner, `Checking x / y`, `Updating x/N`,
+  Stop) stays app-wide, so a running scan/check/update is never lost on
+  another tab. `Ctrl+F` goes to My Addons and focuses the filter.
+- AF-PR3B: Discover alignment (pixel-probed) - the provider combo and the
+  "Install from URL" label share one 160 pt label column, Search and
+  Install share one 84 pt action column, header labels paint at their
+  column's text edge (they were inset 8 pt by the framed button), and the
+  Size/Downloads columns are right-aligned, header and cells. The sort
+  caret mirrors to a right-aligned column's left edge and reserves a
+  caret gutter in every sortable header, so the caret never paints over
+  the header word - in the default Downloads-sorted state and at every
+  resize floor.
+- AF-PR3B: the Discover Paste button is gone - pasting the URL is native
+  (`Ctrl+V`, the field's right-click Paste).
+- AF-PR3B: column resizing - a drag is a 1:1 pixel follow (the base widths
+  are the display widths after the first measured layout), donors cascade
+  to the right from the boundary (nearest first, not "widest first"), no
+  resized column re-snaps to a content floor on release, the resize cursor
+  stays while dragging and the guide line brightens.
+- AF-PR3B: release artifacts are zipped once - the CI artifact is the
+  payload directory (download = one extraction to the executable + files
+  at the root), and the tag-publish job creates the per-platform archives
+  from the same payload (same names the self-update flow consumes).
 - The official Windows release artifact is now `x86_64-pc-windows-msvc`
   (ARC-60/ARC-67); `x86_64-pc-windows-gnu` is retained as a CI compile
   check and published self-update compat asset, so existing GNU installs
@@ -117,6 +319,30 @@ tests.
 
 ### Fixed
 
+- AF-PR3C (review round 3): the addon names rendered center-justified -
+  the full-width name slot created by the checkbox column laid its child
+  out centered, so the name galley centered itself in the Addon cell.
+  The name now allocates a left-aligned slot; the gate probe asserts the
+  name text and the sub-line both start AT the Addon column's content
+  edge (the header's text x) at three window widths in both densities
+  (the ARC-92 shared-left-x contract, restored).
+- AF-PR3C (review round 3): the toolbar placement. The Scan / Check
+  updates / Update all / filter row is the My Addons tab's content now,
+  rendered directly under the tab strip (it was in the global header and
+  hid blank on the other tabs). The header keeps the app-wide layer -
+  the job phase indicator and Stop, and the flavor/offline cluster - so
+  scan status is never lost on another tab; `Ctrl+F` lands on My Addons
+  and focuses the filter.
+- AF-PR3C (review round 3): the two helper texts are retired at the
+  owner's ask: the zero-selection bulk-actions caption ("Select addons
+  for bulk actions ...") and the Settings pointer line ("Keyboard
+  shortcuts, guides, and the project page: the Help tab.").
+- AF-PR3B: the Size column never populated - the local walk measured every
+  addon folder, but the scan merge kept the pre-scan (seeded, unknown) size
+  on surviving rows and an unknown size painted as blank. The merge now
+  carries the freshly measured size onto every row it keeps, a report that
+  did not measure keeps the last known size (never a false 0), and an
+  unknown size paints as a dim dash (the AFUI-18 token) while loading.
 - AF-IMP-1: offline mode is a hard boundary for update installs and the
   self-update payload (SHA256 asset-digest verification, fail-closed);
   never-panic TOC fixes; a single ini writer (no torn autosave); worker
@@ -213,6 +439,35 @@ tests.
   and its zero-request warm start are unchanged - the adoption binding IS the
   hint the first scan persists, the warm walk receives no folders, and a folder
   matching nothing stays a source-less `zip:local` row.
+- AF-PR2A-3 Fix A (ARC-63 polish): the addon row's title and the folder
+  sub-line below it share ONE left x. The title rides behind the reserved
+  status-chip slot; the sub-line painted at the cell edge, so the pair read
+  as two columns. The sub-line mirrors the title's horizontal (the same
+  chip-slot spacer), the name-never-shifts reservation is unchanged, and
+  Compact keeps the sub-line on the name's hover (AFUI-17). Gate-tested:
+  the shared left x per density variant.
+- AF-PR2A-3 Fix B (ARC-63 polish): the Available column's width policy -
+  the version text grows to the column's full width and the middle ellipsis
+  appears only on true overflow. The budget is derived from the cell width
+  (the R-1 headless width model, the P1-2 banner rule) instead of the fixed
+  22-char cap, which truncated update names in wide columns that had room
+  for the full text. Gate-tested at narrow/default/wide column widths.
+- AF-PR3A (the af-ui-v1 review round): the addons table's row budget is
+  measured from the LIVE font (the two-line name + folder sub-line stack
+  no longer clips on the taller Windows UI font - the sub-line keeps its
+  full descenders inside the row), the first row carries the standard top
+  gap below the column headers, and the inline `Remove` verb hides only on
+  true Actions-cell overflow (measured with the live font) instead of a
+  fixed window-width threshold. The row `Notes` button is `Changelog` (it
+  names the window it opens), the user-facing copy of the selection bar,
+  select-all and the bulk hints counts addons (not "rows"), and the
+  Copy-log / Copy-trace / Ctrl+C copy paths now write through the worker's
+  clipboard seam (fresh OS handle per attempt + retry budget, failures
+  reported - on Windows a locked clipboard no longer poisons every later
+  copy into a silent no-op). Gate-tested: the row-fit probe at the 820/
+  1280/2560 widths and the sub-line token contrast, the Remove affordance
+  width sweep, the copy service retry/report loop, the copy-log smoke, and
+  the copy-wording string gates.
 
 ## [0.3.11] - 2026-11-26
 

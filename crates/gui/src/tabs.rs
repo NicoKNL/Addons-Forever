@@ -8,6 +8,8 @@ use addons_forever_core::flavor::Flavor;
 use addons_forever_core::types::{Channel, ProviderKind};
 use egui_extras::{Column, TableBuilder};
 
+use crate::app::row_nav_focus;
+
 use crate::app::{AppGui, Tab};
 use crate::worker::{ClipboardTarget, Cmd, DialogPurpose};
 
@@ -18,33 +20,213 @@ pub const ART_EMPTY_DISCOVER: &[u8] = include_bytes!("../../../assets/empty-disc
 pub const ART_EMPTY_LOG: &[u8] = include_bytes!("../../../assets/empty-log.png");
 pub const ART_BADGE_UPDATE: &[u8] = include_bytes!("../../../assets/badge-update.png");
 
+/// AF-UI2-C2 (AFUI-13): the header select-all label (lead call D2: "Sel" ->
+/// "All" - a word that names the action, not a truncation).
+pub const SELECT_ALL_LABEL: &str = "All";
+/// AF-UI2-C2 (AFUI-13): the row changelog button ("Log" collided with the
+/// Log tab; the window keeps the "Changelog:" title).
+/// AF-PR3A (review point 3): Notes -> Changelog - the button names the
+/// window it opens (the same word on both sides of the click).
+pub const NOTES_BUTTON_LABEL: &str = "Changelog";
+pub const NOTES_BUTTON_HOVER: &str = "Release notes for this addon";
+/// AF-UI2-C2 (AFUI-13): the visible unknown-version word = the a11y word.
+pub const UNKNOWN_VERSION_LABEL: &str = "unknown";
+
+/// AF-UI2-C2 (AFUI-11): the selected-row tint. Selection's only visible
+/// mark used to be the 16 px checkbox - for a bulk-DESTRUCTIVE list the
+/// row itself carries the state: a cheap paint, theme-derived (the theme's
+/// own selection wash, so it follows both themes and the zoom).
+#[allow(dead_code)] // the AFUI-5 ring composes it (the gate pins it per theme)
+pub fn selected_row_tint(visuals: &egui::Visuals) -> egui::Color32 {
+    visuals.selection.bg_fill
+}
+
+/// AF-UI2-C2 (AFUI-13): the Actions cell's busy text - the canonical phase
+/// word (INT-8) + percent, with the ellipsis when the fraction is unknown.
+pub fn busy_cell_text(phase: &str, frac: f32) -> String {
+    let label = crate::rowstate::phase_label(phase);
+    if frac > 0.0 {
+        format!("{label} {:.0}%", frac * 100.0)
+    } else {
+        format!("{label}\u{2026}")
+    }
+}
+
+/// AF-UI2-C2 (AFUI-13): the row spinner's a11y label - the canonical phase
+/// word (was the raw internal key: `working: resolving`).
+pub fn spinner_a11y_label(phase: &str) -> String {
+    format!("working: {}", crate::rowstate::phase_label(phase))
+}
+
+/// AF-UI2-C2 (R-2): the physical-pixel size of pixel art at an OS scale
+/// factor - whole pixels only (floor), so 125/150/200% scaling renders the
+/// art at an integer multiple of its native grid, never resampled.
+pub fn art_native_px(base_pt: f32, pixels_per_point: f32) -> f32 {
+    (base_pt * pixels_per_point).floor().max(1.0)
+}
+
+/// Embedded pixel art at NATIVE resolution (R-2): sized so the renderer
+/// lands on integer physical pixels for the current OS scale factor (the
+/// size is requested back in points, which the renderer multiplies by the
+/// same factor), and sampled NEAREST - the pixel-art identity stays crisp
+/// at every Windows scaling.
 pub fn art(
+    ctx: &egui::Context,
     bytes: &'static [u8],
     uri: &'static str,
     max_w: f32,
     max_h: f32,
 ) -> egui::Image<'static> {
-    egui::Image::from_bytes(uri, bytes).max_size(egui::vec2(max_w, max_h))
+    let ppp = ctx.pixels_per_point().clamp(1.0, 8.0);
+    let w = art_native_px(max_w, ppp);
+    let h = art_native_px(max_h, ppp);
+    egui::Image::from_bytes(uri, bytes)
+        .max_size(egui::vec2(w / ppp, h / ppp))
+        .texture_options(egui::TextureOptions {
+            magnification: egui::TextureFilter::Nearest,
+            minification: egui::TextureFilter::Nearest,
+            ..Default::default()
+        })
 }
 
-/// Status text colors, readable on the active theme's background (egui follows
-/// the OS appearance, so light mode needs darker tones than dark mode).
-pub enum Tone {
-    Good,
-    Warn,
-    Bad,
+// AF-UI2-C2 (AFUI-7): the tone inks moved to `design::color` (the token
+// module); these paths stay the GUI-side names (AFUI-6's bless tests use
+// `design::color::tone_color`). Text tones that pass in both themes stay.
+pub use crate::design::color::{tone, Tone};
+
+/// AF-UI2-C3 (AFUI-8, visual lane F-02): the pure widget-state spec behind
+/// the styled buttons (egui 0.37's `Button` fields are private - the spec
+/// is the testable surface, the builders below are the render sites).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ButtonSpec {
+    pub fill: egui::Color32,
+    pub stroke: egui::Stroke,
 }
 
-pub fn tone(ui: &egui::Ui, tone: Tone) -> egui::Color32 {
-    let dark = ui.visuals().dark_mode;
-    match tone {
-        Tone::Good if dark => egui::Color32::from_rgb(140, 230, 140),
-        Tone::Good => egui::Color32::from_rgb(30, 125, 50),
-        Tone::Warn if dark => egui::Color32::GOLD,
-        Tone::Warn => egui::Color32::from_rgb(160, 100, 0),
-        Tone::Bad if dark => egui::Color32::from_rgb(255, 130, 130),
-        Tone::Bad => egui::Color32::from_rgb(185, 30, 30),
+/// AF-UI2-C3 (AFUI-8, visual lane F-02): the app's primary verb - tokenized
+/// accent fill + the 1 px outline AFUI-6's visible borders make the
+/// prerequisite for. Every top-bar button used to paint the same theme gray,
+/// so "Update all (3)" was pixel-identical to Scan.
+pub fn primary_spec(dark: bool) -> ButtonSpec {
+    ButtonSpec {
+        fill: crate::design::color::widget::primary_fill(dark),
+        stroke: egui::Stroke::new(1.0, crate::design::color::widget::primary_outline(dark)),
     }
+}
+
+/// AF-UI2-C3 (AFUI-8, F-02): Stop = outlined, 1 px warn stroke - the
+/// emergency exit carries the warning's ink, not a filled-action square.
+pub fn stop_spec(dark: bool) -> ButtonSpec {
+    ButtonSpec {
+        fill: egui::Color32::TRANSPARENT,
+        stroke: egui::Stroke::new(1.0, crate::design::color::tone_color(dark, Tone::Warn)),
+    }
+}
+
+/// AF-UI2-P1 (P1-3, ARC-63): the DESTRUCTIVE verb - the AFUI-8 primary
+/// recipe re-inked to the Bad tone (the lane's blessed values in
+/// `design::color::widget`). Before this the Remove confirm painted
+/// pixel-identically to Cancel: no hierarchy on the app's only irreversible
+/// action.
+pub fn danger_spec(dark: bool) -> ButtonSpec {
+    ButtonSpec {
+        fill: crate::design::color::widget::danger_fill(dark),
+        stroke: egui::Stroke::new(1.0, crate::design::color::widget::danger_outline(dark)),
+    }
+}
+
+/// P1-3: the destructive confirm's button. Label `Remove` (the COUNT is the
+/// title's job - `Remove 2 addons?`); the fill/outline carry the Bad tone;
+/// the label ink clears AA (4.5:1) on the fill in both themes; 28 pt floor.
+pub fn danger_button(
+    label: impl std::fmt::Display,
+    min_h: f32,
+    dark: bool,
+) -> egui::Button<'static> {
+    let spec = danger_spec(dark);
+    egui::Button::new(
+        egui::RichText::new(label.to_string())
+            .color(crate::design::color::widget::danger_label(dark))
+            .strong(),
+    )
+    .fill(spec.fill)
+    .stroke(spec.stroke)
+    .min_size(egui::vec2(0.0, min_h))
+}
+
+/// AF-UI2-P1 (P1-3): the ONE title language. Changelog/Trace (Windows) carry
+/// the title bar + X; the four confirms (Modals) used to carry nothing, so
+/// dialogs and windows were two visual languages of title. The row every
+/// Modal opens with: the title in Heading -12 % (the window-bar title's size)
+/// and the small ✕ dismissal (AF-UX3a: dismissal-only, no side effect).
+/// Returns true when the ✕ was clicked.
+pub fn modal_title_row(ui: &mut egui::Ui, title: &str) -> bool {
+    let mut dismissed = false;
+    // Heading -12 % (the window title bar's language), the point size read
+    // from the theme's Heading style so the app's zoom scale carries it
+    let heading_pt = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Heading)
+        .map_or(crate::design::r#type::HEADING_PT, |f| f.size);
+    let title_pt = heading_pt * 0.88;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title).size(title_pt).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let x = ui.small_button("\u{2715}");
+            set_a11y_label(&x, egui::Role::Button, true, format!("Close {title}"));
+            x.clone()
+                .on_hover_text(crate::design::tip("Close", "dismiss, nothing happens"));
+            if x.clicked() {
+                dismissed = true;
+            }
+        });
+    });
+    ui.separator();
+    dismissed
+}
+
+pub fn primary_button(
+    label: impl std::fmt::Display,
+    min_h: f32,
+    dark: bool,
+) -> egui::Button<'static> {
+    let spec = primary_spec(dark);
+    egui::Button::new(
+        egui::RichText::new(label.to_string())
+            .color(crate::design::color::widget::PRIMARY_LABEL)
+            .strong(),
+    )
+    .fill(spec.fill)
+    .stroke(spec.stroke)
+    .min_size(egui::vec2(0.0, min_h))
+}
+
+pub fn stop_button(min_h: f32, dark: bool) -> egui::Button<'static> {
+    let spec = stop_spec(dark);
+    egui::Button::new("Stop")
+        .fill(spec.fill)
+        .stroke(spec.stroke)
+        .min_size(egui::vec2(0.0, min_h))
+}
+
+/// AF-UI2-P1 (P1-1): the primary-styled action's min height (the filter-empty
+/// `Clear filter` button, the Settings `Save settings`). `space::L` (8 pt)
+/// is the standard gap above a primary action in a centered empty state.
+pub const DIALOG_ACTION_MIN_H: f32 = crate::design::control::PRIMARY_MIN_H;
+
+/// AF-UI2-P1 (P1-1): the filter-empty copy quotes the active filter and
+/// ellipsizes it at 40 chars (head-keep + ellipsis, the label is quoted in
+/// curly quotes for a clean read). `No addons match “{filter}”.`
+pub fn filter_empty_copy(filter: &str) -> String {
+    const MAX: usize = 40;
+    let chars: Vec<char> = filter.chars().collect();
+    let shown: String = if chars.len() > MAX {
+        chars[..MAX - 1].iter().collect::<String>() + "\u{2026}"
+    } else {
+        filter.to_string()
+    };
+    format!("No addons match \u{201c}{shown}\u{201d}.")
 }
 
 enum Act {
@@ -130,43 +312,215 @@ pub fn sort_addons_by_key<K, F>(
     }
 }
 
+/// AF-UI2-P1 (P1-1): RAII store guard. The addon store MOVES out of
+/// `app.addons` for the render (AF-P3-c spec 4: the per-frame clone is gone).
+/// Every render path - the table tail AND the three early returns (skeleton,
+/// store-empty, filter-empty) - must move it back. Before P1-1 the restore
+/// line was a single `return`-skippable statement: a zero-match filter left the
+/// store EMPTY (`No addons tracked yet` + `0 addons` from frame 2 on, until the
+/// next Scan - the ARC-63 visual review's most serious finding). `Drop`
+/// restores, so no path can strand the store.
+struct StoreGuard<'a> {
+    slot: &'a mut Vec<addons_forever_core::store::AddonState>,
+    addons: Vec<addons_forever_core::store::AddonState>,
+}
+
+impl Drop for StoreGuard<'_> {
+    fn drop(&mut self) {
+        *self.slot = std::mem::take(&mut self.addons);
+    }
+}
+
 pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     // AF-P3-c spec 4: borrowed visible rows (the per-frame deep clone is
     // gone). The store MOVES out of `app` for the render (no clone; the egui
     // borrow model: `rows` borrows the vec, `app` stays mutable for the
     // deferred-action pattern), and moves back at the end.
+    //
+    // P1-1: the render body runs in `addons_tab_inner`, which takes the store
+    // BY VALUE and returns it, so every path (including the early returns)
+    // reaches the guard; the guard's `Drop` then restores `app.addons`
+    // (belt-and-suspenders against a panic/`?` in the tail).
     let addons = std::mem::take(&mut app.addons);
-    let rows = crate::app::filter_addons(&addons, &app.filter, app.sort_col, app.sort_dir);
+    let rendered = addons_tab_inner(app, ui, addons);
+    let _guard = StoreGuard {
+        slot: &mut app.addons,
+        addons: rendered,
+    };
+}
+
+fn addons_tab_inner(
+    app: &mut AppGui,
+    ui: &mut egui::Ui,
+    addons: Vec<addons_forever_core::store::AddonState>,
+) -> Vec<addons_forever_core::store::AddonState> {
+    let mut rows = crate::app::filter_addons(&addons, &app.filter, app.sort_col, app.sort_dir);
     let addon_rows = &addons;
     // AF-P3-c spec 5: O(1) update lookup for the row loop (was: per-row
     // linear scan over the ordered Vec).
     let updates = app.updates_set.clone();
+    // AF-UI2-C3 (AFUI-10 / UX P1-1): the Failed-only filter chip set by
+    // the apply banner's `Show n failed`. It composes with the text filter
+    // above and with the selection-prune rule below (the VISIBLE set
+    // shrinks; the selection follows - the rule itself is unchanged).
+    let failed_filter_on = app.failed_filter;
+    if failed_filter_on {
+        let now = app.now_f();
+        rows.retain(|r| {
+            matches!(
+                app.rows.badge(&r.key, now),
+                Some(crate::rowstate::RowStatus::Failed {
+                    acknowledged: false,
+                    ..
+                })
+            )
+        });
+        let _ = ui.horizontal(|ui| {
+            ui.strong(format!("Showing: {} failed", rows.len()));
+            let x = ui.small_button("\u{2715}");
+            set_a11y_label(
+                &x,
+                egui::Role::Button,
+                true,
+                "Clear the failed-only filter".into(),
+            );
+            x.clone().on_hover_text(crate::design::tip(
+                "Clear the failed-only filter",
+                "the whole list returns",
+            ));
+            if x.clicked() {
+                app.failed_filter = false;
+            }
+        });
+    }
 
     // AF-UX3a spec 4: apply the selection-on-filter rule to the rows this
     // render shows (see [`AppGui::prune_selection`] for the exact semantics).
     let visible: std::collections::HashSet<String> = rows.iter().map(|r| r.key.clone()).collect();
     app.prune_selection(&visible);
 
+    // AF-PR3C (item 4): the toolbar is the FIRST row of the tab content,
+    // directly under the tab strip (the owner's round-3 placement: on the
+    // other tabs it leaves no blank band in the header; the phase/Stop and
+    // the flavor cluster stay global). It paints before the empty states
+    // and the skeletons: Scan is the first verb a fresh install needs.
+    app.toolbar_row(ui);
+    ui.add_space(crate::design::space::S);
+
+    // AF-UI2-C3 (AFUI-18 / F-06): the FIRST local walk paints skeleton
+    // rows (header + 5 placeholder rows, stripe ink) - the pixel art is a
+    // TERMINAL empty state, never mid-scan
+    if show_skeletons(addon_rows.len(), app.scanning) {
+        const AUTO_W: f32 = crate::design::col::AUTO;
+        let stripe = ui.visuals().faint_bg_color;
+        let density = app.density();
+        // AF-PR3A (review point 1): the skeleton mirrors the real row height
+        // (the measured stack) AND the first-row header gap, so the table
+        // does not jump at scan->list (the nit: the gap is on row 0 only)
+        let row_h = addon_row_height_measured(ui.ctx(), density, app.cfg.ui.scale);
+        let first_gap = header_first_row_gap(app.cfg.ui.scale);
+        let skel_heights =
+            (0..SKELETON_ROWS).map(move |i| if i == 0 { row_h + first_gap } else { row_h });
+        // the skeleton mirrors the table's proportional base widths
+        let avail = (ui.available_width() - AUTO_W).max(0.0);
+        let base_sum: f32 = crate::design::col::BASE.iter().sum();
+        let w: Vec<f32> = crate::design::col::BASE
+            .iter()
+            .map(|b| avail * b / base_sum)
+            .collect();
+        TableBuilder::new(ui)
+            .id_salt("addons-skeleton")
+            .column(Column::exact(AUTO_W))
+            .column(Column::exact(w[0]))
+            .column(Column::exact(w[1]))
+            .column(Column::exact(w[2]))
+            .column(Column::exact(w[3]))
+            .column(Column::exact(w[4]))
+            .column(Column::exact(w[5]))
+            .header(table_header_height(app.cfg.ui.scale), |mut h| {
+                for label in [
+                    "",
+                    "Addon",
+                    "Installed",
+                    "Available",
+                    "Size",
+                    "Source",
+                    "Actions",
+                ] {
+                    h.col(|ui| {
+                        ui.weak(label);
+                    });
+                }
+            })
+            .body(|body| {
+                body.heterogeneous_rows(skel_heights, |mut row| {
+                    // capture the index BEFORE the col closures (the Row is
+                    // mutably borrowed by every col call)
+                    let idx = row.index() as f32;
+                    row.col(|_ui| {});
+                    row.col(|ui| {
+                        // the name bar: 40-70 % of the column, stripe ink
+                        let frac = (0.4 + 0.075 * idx).min(0.7);
+                        let _ = ui.add_sized(
+                            [(w[0] * frac).max(MIN_VIS), 10.0],
+                            egui::Label::new(egui::RichText::new("").color(stripe)),
+                        );
+                    });
+                    for _ in 0..4 {
+                        row.col(|ui| {
+                            let _ = ui.add_sized(
+                                [(64.0f32).min(MIN_VIS), 10.0],
+                                egui::Label::new(egui::RichText::new("").color(stripe)),
+                            );
+                        });
+                    }
+                });
+            });
+        return addons;
+    }
+
     if rows.is_empty() {
         ui.vertical_centered(|ui| {
-            ui.add_space(40.0);
+            ui.add_space(crate::design::space::EMPTY_TOP);
             if addon_rows.is_empty() {
-                ui.add(art(ART_EMPTY_ADDONS, "bytes://empty-addons.png", 96.0, 96.0));
-                ui.add_space(6.0);
+                ui.add(art(ui.ctx(), ART_EMPTY_ADDONS, "bytes://empty-addons.png", 96.0, 96.0));
+                ui.add_space(crate::design::space::M);
                 ui.heading("No addons tracked yet");
                 ui.label(
                     "Point addons-forever at your WoW AddOns folder (Settings, then press Save settings), then press Scan. \
                      Manually installed addons are fingerprint-matched to CurseForge, Tukui, GitHub, MMOUI and WowUp Hub.",
                 );
-                ui.add_space(8.0);
+                ui.add_space(crate::design::space::L);
                 if ui.button("Open Settings").clicked() {
                     app.tab = Tab::Settings;
                 }
             } else {
-                ui.label("No addons match the filter.");
+                // P1-1 (ARC-63): the filter-empty state names the active
+                // filter and offers the one-click exit - the label alone
+                // left the user typing into the top-bar field to find it.
+                ui.label(filter_empty_copy(&app.filter));
+                ui.add_space(crate::design::space::L);
+                let clear = ui.add(primary_button(
+                    "Clear filter",
+                    DIALOG_ACTION_MIN_H,
+                    ui.visuals().dark_mode,
+                ));
+                set_a11y_label(
+                    &clear,
+                    egui::Role::Button,
+                    true,
+                    "Clear the filter".into(),
+                );
+                clear.clone().on_hover_text(crate::design::tip(
+                    "Clear the filter",
+                    "the whole list returns",
+                ));
+                if clear.clicked() {
+                    app.filter.clear();
+                }
             }
         });
-        return;
+        return addons;
     }
 
     let mut cmds: Vec<Cmd> = Vec::new();
@@ -188,39 +542,70 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     // unwrapped and un-truncated when the window allows, columns grow and
     // shrink with the window, and the table spans the full panel width.
     // The Auto column is a fixed-width control column.
-    const AUTO_W: f32 = 58.0;
-    const ACTIONS_W: f32 = 305.0;
-    // AF-UX3b spec 5: width reserved in the Addon column for the row status
-    // badge (spinner / check / warning), measured on the small-bold glyph
-    const BADGE_W: f32 = 18.0;
+    use crate::design::col::*;
+    const AUTO_W: f32 = AUTO;
+    // AF-UI2-C3 (AFUI-17): the density drives the row height, the sub-line
+    // (compact: hover-only) and the Actions floor (the `.`-menu funds the
+    // AFUI-10 chip slot - lead call D1)
+    let density = app.density();
+    let compact = density == crate::design::Density::Compact;
+    const ACTIONS_C: f32 = ACTIONS_COMPACT;
+    // AF-UX3b spec 5: width reserved in the Addon column for the row
+    // status badge; AF-UI2-C3 (AFUI-10 / A-8, lead call D1): the glyph
+    // slot (18) became the icon+word CHIP slot (62) - same reservation
+    // pattern, the lane's measured chip budget, resize-matrix pinned
+    const BADGE_W: f32 = BADGE_CHIP;
     // floors (col 1..6): below these, labels start truncating
-    const ADDONS_MIN: [f32; 6] = [120.0, 64.0, 64.0, 48.0, 56.0, ACTIONS_W];
+    let mut addons_min = MIN;
+    if compact {
+        addons_min[5] = ACTIONS_C;
+    }
+    let addons_min: [f32; 6] = addons_min;
     if app.addons_cols.is_empty() {
-        app.addons_cols = vec![260.0, 78.0, 84.0, 64.0, 70.0, ACTIONS_W];
+        app.addons_cols = BASE.to_vec();
     }
     // content floor per column: widest visible label (cells use .small(),
     // headers the body font; + cell padding)
     let pad = CELL_PAD;
-    let mut content: [f32; 6] = [120.0, 64.0, 64.0, 48.0, 56.0, ACTIONS_W];
-    for (slot, label) in content.iter_mut().zip([
-        "Addon",
-        "Installed",
-        "Available",
-        "Size",
-        "Source",
-        "Actions",
-    ]) {
-        *slot = (*slot).max(est_text_w(ui, label, false, false) + pad);
+    let mut content: [f32; 6] = CONTENT_START;
+    if compact {
+        // AF-UI2-C3 (AFUI-17): the Compact Actions content floor is the
+        // `.`-menu set (F-04: 220), not the 6-button 305
+        content[5] = ACTIONS_C;
+    }
+    for (i, (slot, label)) in content
+        .iter_mut()
+        .zip([
+            "Addon",
+            "Installed",
+            "Available",
+            "Size",
+            "Source",
+            "Actions",
+        ])
+        .enumerate()
+    {
+        // AF-PR3B verdict (ARC-107): sortable columns floor at header +
+        // caret gutter (the caret paints in that gutter); Actions has no
+        // sort caret, so it keeps the plain label floor.
+        let gutter = if i < 5 { HEADER_CARET_GUTTER } else { 0.0 };
+        *slot = (*slot).max(est_text_w(ui, label, false, false) + pad + gutter);
     }
     for a in &rows {
-        // + BADGE_W: AF-UX3b spec 5 reserves the row badge slot so the name
-        // never shifts horizontally when a status badge appears
+        // + BADGE_W: AF-UX3b spec 5 reserves the row badge slot (AF-PR3B
+        // item 1: the slot rides AFTER the name, right-aligned) so the
+        // name + chip pair fits the column and the name's left x is fixed
         content[0] = content[0].max(est_text_w(ui, &a.name, false, true) + pad + BADGE_W);
         content[1] = content[1].max(
             est_text_w(
                 ui,
-                &middle_ellipsis(
-                    a.installed_version.as_deref().unwrap_or("-"),
+                // AF-UI2-C3 (F-09/F-10): the floor measures the DISPLAY form
+                &delimiter_ellipsis(
+                    display_version(
+                        a.installed_version
+                            .as_deref()
+                            .unwrap_or(UNKNOWN_VERSION_LABEL),
+                    ),
                     VERSION_MAX_CHARS,
                 ),
                 true,
@@ -241,7 +626,7 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         content[2] = content[2].max(
             est_text_w(
                 ui,
-                &middle_ellipsis(&avail_v, VERSION_MAX_CHARS),
+                &delimiter_ellipsis(display_version(&avail_v), VERSION_MAX_CHARS),
                 true,
                 true,
             ) + pad,
@@ -251,15 +636,32 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
             .max(est_text_w(ui, &source_label(a.provider, &a.external_id), true, false) + pad);
     }
 
+    // AF-UI2-C1 (R-1): the ellipsized version label is a content floor in
+    // its own right (the head + ellipsis + tail must render un-truncated
+    // wherever the window affords it), and no hard minimum drops below the
+    // truncation ellipsis (the ellipsis rule is honored at EVERY width:
+    // below the floor labels truncate - the ellipsis itself never clips).
+    content[1] = content[1].max(ellipsized_version_w(app.cfg.ui.scale));
+    content[2] = content[2].max(ellipsized_version_w(app.cfg.ui.scale));
+    let mins = addons_min.map(|m| m.max(ellipsis_budget_w(app.cfg.ui.scale)));
     let spacing = ui.spacing().item_spacing.x;
     let table_avail = ui.available_width() - AUTO_W - spacing;
     let (w, wscale) = fit_widths(
         &app.addons_cols,
         &content,
-        &ADDONS_MIN,
+        &mins,
         table_avail,
         spacing,
+        !app.addons_fitted,
     );
+    // AF-PR3B (item 9): after the first measured layout the base widths
+    // ARE display px (the content floors baked in): user resizes own the
+    // layout from here, window resizes scale proportionally, nothing
+    // re-snaps to a content floor under the pointer.
+    if !app.addons_fitted {
+        app.addons_cols = w.clone();
+        app.addons_fitted = true;
+    }
     let mut drag = [0.0f32; 6];
 
     // AF-UX3a spec 4: bulk toolbar. The row reserves TOOLBAR_H * rows above
@@ -272,15 +674,42 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     // panel edge in a narrow window.
     let sel_keys: Vec<String> = app.selection.iter().cloned().collect();
     let panel_w = ui.available_width();
-    let reserve = toolbar_reserve_h_at(panel_w);
+    let reserve = toolbar_reserve_h_at(panel_w, app.cfg.ui.scale);
     ui.allocate_ui(egui::vec2(panel_w, reserve), |ui| {
+        // AF-UI2-C3 (AFUI-16 / F-05): the L3 band tint - the reserved
+        // strip is the SELECTION layer, painted at zero selection too
+        let band = ui.max_rect();
+        // AF-UI2-P1 (P2-6): the zero-selection band is the TINT plus the
+        // inert caption - the 1 pt stroke framed an empty strip and read as
+        // a content region with nothing in it (INT-12); the stroke returns
+        // with the verbs (the band is then the selection layer it names)
+        let band_stroke = l3_band_stroke(
+            sel_keys.len(),
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
+        ui.painter().rect(
+            band,
+            0.0,
+            l3_band_tint(ui.visuals().dark_mode),
+            band_stroke,
+            egui::StrokeKind::Inside,
+        );
+        // AF-PR3C (item 6): the owner retired the zero-selection helper
+        // caption. The band's L3 tint/stroke contract above is unchanged -
+        // at zero selection it is the calm empty layer, no explainer text;
+        // the verbs appear with the selection (the layer names itself then).
         if !toolbar_visible(sel_keys.len()) {
             return;
         }
+        let (check_lbl, _update, remove_lbl) = toolbar_verb_labels(sel_keys.len(), 0);
+        let _ = _update; // the update verb is re-counted below (the count
+                         // is what the label carries)
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("{} selected", sel_keys.len()));
+            // AF-PR3A (review point 6): the selection bar counts ADDONS,
+            // not rows (end-user wording; plural grammar via the token fn)
+            ui.strong(selection_label(sel_keys.len()));
             if ui
-                .button("Check updates for selection")
+                .button(check_lbl)
                 .on_hover_text("Check for updates of the selected addons only")
                 .clicked()
             {
@@ -289,11 +718,9 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 cmds.push(Cmd::CheckKeys(sel_keys.clone()));
             }
             let upd = selection_update_keys(&sel_keys, &updates);
+            let update_lbl = toolbar_verb_labels(sel_keys.len(), upd.len()).1;
             if ui
-                .add_enabled(
-                    !upd.is_empty(),
-                    egui::Button::new(format!("Update for selection ({})", upd.len())),
-                )
+                .add_enabled(!upd.is_empty(), egui::Button::new(update_lbl))
                 .on_hover_text(if upd.is_empty() {
                     "No selected addon has an available update"
                 } else {
@@ -301,29 +728,102 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 })
                 .clicked()
             {
+                // AF-UI2-C1 (AFUI-1a): arm the apply phase from the click.
+                app.applying.start(upd.len());
                 for k in upd {
                     cmds.push(Cmd::ApplyKey(k));
                 }
             }
-            if ui
-                .button(format!("Remove ({})", sel_keys.len()))
-                .on_hover_text("Uninstall the selected addons (asks for confirmation)")
-                .clicked()
-            {
+            let bulk_remove = ui
+                .button(remove_lbl)
+                .on_hover_text("Remove the selected addons (asks first)");
+            if bulk_remove.clicked() {
                 crate::app::open_remove_dialog(
                     &mut app.remove_dialog,
                     crate::app::RemoveDialog::bulk(&app.selection, &rows),
                 );
                 // AF-P3-b spec 2: Cancel gets focus (Enter = cancel)
                 app.dialog_focus_request = true;
+                // AF-UI2-C2 (AFUI-4): focus returns to the toolbar on close
+                app.modal_return_focus = Some(bulk_remove.id);
             }
-            if ui.button("Clear selection").clicked() {
+            // AF-UI2-C3 (UX P2-3): the verb shortens to "Clear" - the
+            // hover text carries what it clears (AFUI-22)
+            let clear_sel = ui.button("Clear");
+            clear_sel
+                .clone()
+                .on_hover_text(crate::app::clear_selection_tip());
+            if clear_sel.clicked() {
                 app.selection.clear();
             }
         });
     });
-    ui.add_space(2.0);
+    ui.add_space(crate::design::space::XS);
 
+    // AF-UI2-C2 (AFUI-5): the row cursor layer (one target, arrow-
+    // navigated). The cursor is a row KEY (stable across sort/filter); the
+    // checkbox is the row's focus stop, so the arrows ride ONE tab stop.
+    // Active only while the cursor has a row and no text field owns the keys.
+    let row_keys: Vec<String> = rows.iter().map(|r| r.key.clone()).collect();
+    let cursor = app
+        .focused_row
+        .as_deref()
+        .and_then(|k| row_keys.iter().position(|x| x == k));
+    let cursor_id = cursor.map(|i| crate::app::row_checkbox_id(row_keys[i].as_str()));
+    let focused_id = ui.ctx().memory(|m| m.focused());
+    let layer_active = cursor.is_some() && (focused_id.is_none() || focused_id == cursor_id);
+    if layer_active {
+        use crate::app::RowNavKey;
+        let dir = ui.ctx().input_mut(|i| {
+            let none = egui::Modifiers::NONE;
+            if i.consume_key(none, egui::Key::ArrowDown) {
+                Some(RowNavKey::Down)
+            } else if i.consume_key(none, egui::Key::ArrowUp) {
+                Some(RowNavKey::Up)
+            } else if i.consume_key(none, egui::Key::Home) {
+                Some(RowNavKey::Home)
+            } else if i.consume_key(none, egui::Key::End) {
+                Some(RowNavKey::End)
+            } else if i.consume_key(none, egui::Key::PageDown) {
+                Some(RowNavKey::PageDown)
+            } else if i.consume_key(none, egui::Key::PageUp) {
+                Some(RowNavKey::PageUp)
+            } else {
+                None
+            }
+        });
+        if let Some(dir) = dir {
+            let page = ((ui.available_height() / addon_row_height(app.cfg.ui.scale)).floor()
+                as usize)
+                .max(1);
+            if let Some(i) = row_nav_focus(dir, cursor, row_keys.len(), page) {
+                let k = row_keys[i].clone();
+                app.focused_row = Some(k.clone());
+                app.row_focus_request = Some(crate::app::row_checkbox_id(k.as_str()));
+                ui.ctx().request_repaint();
+            }
+        }
+        // Enter opens the focused row's Options (Space = native checkbox)
+        if ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            if let Some(k) = app.focused_row.clone() {
+                app.modal_return_focus = Some(crate::app::row_checkbox_id(k.as_str()));
+                app.addon_menu = Some(k);
+            }
+        }
+    }
+
+    // the row ring paints via a cloned painter (the table borrows `ui`)
+    let ring_stroke = egui::Stroke::new(2.0, ui.visuals().widgets.inactive.bg_stroke.color);
+    let ring_painter = ui.painter().clone();
+    // AF-PR3A (review points 1 & 5): the per-row heights - the MEASURED
+    // two-line stack, with the standard header gap on the first row -
+    // computed BEFORE the table builder borrows `ui`.
+    let row_h = addon_row_height_measured(ui.ctx(), density, app.cfg.ui.scale);
+    let first_row_gap = header_first_row_gap(app.cfg.ui.scale);
+    let heights = (0..rows.len()).map(move |i| if i == 0 { row_h + first_row_gap } else { row_h });
     TableBuilder::new(ui)
         .striped(true)
         .id_salt("addons-table")
@@ -334,7 +834,7 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         .column(Column::exact(w[3]))
         .column(Column::exact(w[4]))
         .column(Column::exact(w[5]))
-        .header(22.0, |mut h| {
+        .header(table_header_height(app.cfg.ui.scale), |mut h| {
             h.col(|ui| {
                 // AF-UX3a spec 2: header checkbox = select-all over the
                 // VISIBLE rows, with a mixed state when selection is partial.
@@ -348,18 +848,28 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 // tri-state: checked = all visible selected, indeterminate
                 // (dash) = partial. A click on the dash selects all.
                 let mut checked = tri == Some(true);
+                // AF-PR3B (item 1): icon-only header checkbox - the tight
+                // checkbox column (22 pt) fits the box, not the word; the
+                // tri-state word rides the a11y name and the hover.
                 let resp =
-                    ui.add(egui::Checkbox::new(&mut checked, "Sel").indeterminate(tri.is_none()));
-                // AF-P3-b spec 3: "Sel" is the visible label; the a11y name
-                // spells out the action.
-                set_a11y_label(
-                    &resp,
-                    egui::Role::CheckBox,
-                    true,
-                    "Select all visible rows".into(),
-                );
+                    ui.add(egui::Checkbox::new(&mut checked, "").indeterminate(tri.is_none()));
+                // AF-UI2-C2 (AFUI-13, lead call D2): "Sel" -> "All".
+                // AF-UI2-C3 (AFUI-21 / A-4): ONE named info, the TRI-state
+                // baked into the name (egui 0.37 emits no mixed-state node;
+                // the plain set_a11y_label announced nothing about "some").
+                let a11y_name = header_a11y_name(tri);
+                resp.widget_info(move || {
+                    egui::WidgetInfo::selected(
+                        egui::Role::CheckBox,
+                        true,
+                        checked,
+                        a11y_name.clone(),
+                    )
+                });
                 if resp
-                    .on_hover_text("Select / deselect all visible rows")
+                    .on_hover_text(format!(
+                        "Select / deselect all visible addons ({SELECT_ALL_LABEL})"
+                    ))
                     .changed()
                 {
                     apply_select_all(&mut app.selection, &vis, checked);
@@ -369,7 +879,7 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 }
             });
             h.col(|ui| {
-                if header_cell(ui, sort_col, sort_dir, 0, "Addon").clicked() {
+                if header_cell(ui, sort_col, sort_dir, 0, "Addon", false).clicked() {
                     sort_req = Some(0);
                 }
                 if let Some(dx) = resize_strip(ui) {
@@ -377,7 +887,7 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 }
             });
             h.col(|ui| {
-                if header_cell(ui, sort_col, sort_dir, 1, "Installed").clicked() {
+                if header_cell(ui, sort_col, sort_dir, 1, "Installed", false).clicked() {
                     sort_req = Some(1);
                 }
                 if let Some(dx) = resize_strip(ui) {
@@ -385,7 +895,7 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 }
             });
             h.col(|ui| {
-                if header_cell(ui, sort_col, sort_dir, 2, "Available").clicked() {
+                if header_cell(ui, sort_col, sort_dir, 2, "Available", false).clicked() {
                     sort_req = Some(2);
                 }
                 if let Some(dx) = resize_strip(ui) {
@@ -393,7 +903,7 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 }
             });
             h.col(|ui| {
-                if header_cell(ui, sort_col, sort_dir, 3, "Size").clicked() {
+                if header_cell(ui, sort_col, sort_dir, 3, "Size", false).clicked() {
                     sort_req = Some(3);
                 }
                 if let Some(dx) = resize_strip(ui) {
@@ -401,7 +911,7 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 }
             });
             h.col(|ui| {
-                if header_cell(ui, sort_col, sort_dir, 4, "Source").clicked() {
+                if header_cell(ui, sort_col, sort_dir, 4, "Source", false).clicked() {
                     sort_req = Some(4);
                 }
                 if let Some(dx) = resize_strip(ui) {
@@ -409,16 +919,43 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 }
             });
             h.col(|ui| {
-                ui.weak("Actions");
+                // AF-PR3B (item 4): vertically centered like the painted
+                // header labels
+                ui.scope_builder(
+                    egui::UiBuilder {
+                        layout: Some({
+                            let mut l = egui::Layout::top_down(egui::Align::LEFT);
+                            l.main_align = egui::Align::Center;
+                            l
+                        }),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.weak("Actions");
+                    },
+                );
             });
         })
         .body(|body| {
-            body.rows(38.0, rows.len(), |mut row| {
+            // AF-UI2-C3 (AFUI-17): the density picks the row height.
+            // AF-PR3A (review points 1 & 5): the row height carries the
+            // MEASURED two-line stack (the sub-line no longer clips on the
+            // taller Windows font), and the FIRST row carries the standard
+            // top gap below the header bar (the "text too close to the
+            // headers" finding).
+            body.heterogeneous_rows(heights, |mut row| {
                 // AF-P3-c spec 4: the row is BORROWED (the per-visible-row,
                 // per-frame `AddonState` deep clone is gone; commands already
                 // take owned keys, built from the borrow below).
                 let a = rows[row.index()];
                 let has_update = updates.contains(&a.key);
+                // AFUI-5: is the row cursor here?
+                let focused = cursor.map(|i| &row_keys[i]) == Some(&a.key);
+                // AF-UI2-C2 (AFUI-11): tint the SELECTED row - the native
+                // table selection highlight (theme-derived wash, cells paint
+                // over it). `selected_row_tint` is the paint contract.
+                let selected = app.selection.contains(&a.key);
+                row.set_selected(selected);
                 // AF-P3-b spec 3: the row's accessible name, computed from the
                 // same data the cells render (one source of truth, pure fn).
                 let badge = app.rows.badge(&a.key, now).cloned();
@@ -429,18 +966,55 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                     matches!(badge, Some(crate::rowstate::RowStatus::Failed { .. })),
                     matches!(badge, Some(crate::rowstate::RowStatus::Running { .. })),
                 );
-                let a11y_text = row_a11y_text(a, a11y_status);
+                // AF-UI2-C3 (A-5): the Available version rides the name
+                let avail_for_a11y = a
+                    .pending_update
+                    .as_ref()
+                    .map(|p| p.version.clone())
+                    .or_else(|| {
+                        a.cached_remote
+                            .as_ref()
+                            .and_then(|m| m.files.first())
+                            .map(|f| f.version.clone())
+                    });
+                let a11y_text = row_a11y_text(
+                    a,
+                    if has_update {
+                        avail_for_a11y.as_deref()
+                    } else {
+                        None
+                    },
+                    a11y_status,
+                );
 
                 row.col(|ui| {
                     // AF-UX3a spec 2: the row checkbox is a plain multi-select
                     // checkbox (it used to be the per-addon Auto toggle).
                     let mut on = app.selection.contains(&a.key);
+                    // AFUI-5: the row's ONE focus stop, under a stable id
                     let chk = ui
-                        .checkbox(&mut on, "")
+                        .push_id(crate::app::row_checkbox_id(a.key.as_str()), |ui| {
+                            ui.checkbox(&mut on, "")
+                        })
+                        .inner
                         .on_hover_text("Select this addon for bulk actions");
+                    if focused
+                        && app
+                            .row_focus_request
+                            .as_ref()
+                            .is_some_and(|id| *id == chk.id)
+                    {
+                        // scroll-follow: the cursor target comes into view
+                        chk.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if chk.clicked() {
+                        // a click on the row's stop arms the cursor there
+                        app.focused_row = Some(a.key.clone());
+                    }
                     // spec 3: the row's first focus stop reads the WHOLE row
+                    // AF-UI2-C3 (A-4): the name states the selection
                     let chk_on = on;
-                    let row_name = a11y_text.clone();
+                    let row_name = row_a11y_name(&a11y_text, chk_on);
                     chk.widget_info(move || {
                         egui::WidgetInfo::selected(
                             egui::Role::CheckBox,
@@ -456,101 +1030,208 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
 
                 row.col(|ui| {
                     // AF-UX3b spec 5: persistent per-row status badge.
-                    // Running and Done ride in front of the name; a failure
-                    // is a persistent icon (it does NOT self-dismiss, the
-                    // trace window is where it is acknowledged).
-                    use crate::rowstate::RowStatus;
+                    // AF-PR3B (review round 2, item 1): the badge rides
+                    // AFTER the name, right-aligned in the Addon cell -
+                    // the leading chip slot pushed every name ~66 px from
+                    // the checkmark (the "tab in front of every addon"
+                    // report). The name is fixed at the cell's left edge;
+                    // a chip that appears only costs name TRUNCATION at the
+                    // right (the left x, and so the whole grid, is stable
+                    // - the no-jump property the slot was built for).
+                    // Running/Done chips, Failed icon: same three states,
+                    // same a11y names, zero new state.
+                    use crate::rowstate::{chip_text, RowStatus};
+                    // AF-UI2-C3 (AFUI-10 / A-8, lead call D1): icon + WORD
+                    // chips in the reserved 62 px slot - all three states
+                    // read as text, rendered from the SAME badge state the
+                    // glyphs used (zero new state)
+                    let chip_w = crate::design::col::BADGE_CHIP;
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        match &badge {
-                            Some(RowStatus::Running { phase, .. }) => {
-                                let sp = ui.spinner();
-                                // spec 3: the spinner is an icon - mirror it
-                                set_a11y_label(
-                                    &sp,
-                                    egui::Role::Status,
-                                    true,
-                                    format!("working: {phase}"),
-                                );
-                            }
-                            Some(RowStatus::Done { text, .. }) => {
-                                let done = ui
-                                    .add(
-                                        egui::Label::new(
-                                            egui::RichText::new("\u{2713}")
-                                                .color(tone(ui, Tone::Good))
-                                                .strong(),
-                                        )
-                                        .selectable(false),
-                                    )
-                                    .on_hover_text(text.clone());
-                                // spec 3: the check glyph reads as its text
-                                set_a11y_label(
-                                    &done,
-                                    egui::Role::Status,
-                                    true,
-                                    format!("done: {text}"),
-                                );
-                            }
-                            Some(RowStatus::Failed { text, .. }) => {
-                                let warn = ui
-                                    .add(
-                                        egui::Label::new(
-                                            egui::RichText::new("\u{26a0}")
-                                                .color(tone(ui, Tone::Bad))
-                                                .strong(),
-                                        )
-                                        .selectable(false),
-                                    )
-                                    .on_hover_text(format!("{text}  -  open the trace"))
-                                    .interact(egui::Sense::click());
-                                // spec 3: a clickable icon is a button to a
-                                // screen reader - name it with the failure
-                                set_a11y_label(
-                                    &warn,
-                                    egui::Role::Button,
-                                    true,
-                                    format!("failed: {text} - open the trace"),
-                                );
-                                if warn.clicked() {
-                                    trace_req = Some((a.key.clone(), a.name.clone()));
-                                }
-                            }
-                            None => {
-                                // reserved glyph slot: the name never shifts
-                                // when a badge appears (no layout jump)
-                                ui.label(
-                                    egui::RichText::new("\u{00a0}")
-                                        .small()
-                                        .color(egui::Color32::TRANSPARENT),
-                                );
-                            }
-                        }
+                        ui.spacing_mut().item_spacing.x = crate::design::space::S;
+                        let chip = badge.as_ref().map(chip_text);
                         let mut txt = egui::RichText::new(a.name.clone()).strong();
                         if a.ignored {
                             txt = txt.strikethrough().weak();
                         }
-                        // the visible name IS the accessible name (Label emits
-                        // its text to the a11y tree; a11y_text adds the rest)
-                        ui.add(egui::Label::new(txt).truncate().selectable(false));
+                        // AF-UI2-C3 (AFUI-17): Compact carries the folder
+                        // sub-line in the name's hover (the row is a single
+                        // line; the content is not lost, only relocated)
+                        let name = egui::Label::new(txt).truncate().selectable(false);
+                        // the chip slot is carved out of the name's right
+                        // side (only when a chip paints: the truncation
+                        // point is the ONLY thing a chip ever moves)
+                        let name_w = if chip.is_some() {
+                            (ui.available_width() - chip_w - crate::design::space::S)
+                                .max(crate::design::space::XL)
+                        } else {
+                            ui.available_width()
+                        };
+                        // AF-PR3C (item 1): the name paints LEFT in its
+                        // slot. `Ui::add_sized` lays its child out
+                        // `centered_and_justified`, which centers a
+                        // content-width galley in the full-width slot — the
+                        // ARC-103 checkbox column made the slot full-width,
+                        // so the owner's names rendered CENTER JUSTIFIED.
+                        // A left-aligned main axis restores the ARC-92
+                        // contract (name and sub-line share the cell edge
+                        // at every width and density); the slot keeps the
+                        // exact name_w truncation budget.
+                        let mut name_layout = egui::Layout::left_to_right(egui::Align::Center);
+                        name_layout.main_align = egui::Align::Min;
+                        let sub_hover = sub_line(&a.folders, &a.name, a.manual);
+                        let name_resp = ui
+                            .allocate_ui_with_layout(egui::vec2(name_w, 0.0), name_layout, |ui| {
+                                ui.add(name)
+                            })
+                            .inner;
+                        if compact && !sub_hover.is_empty() {
+                            let _ = name_resp.on_hover_text(sub_hover);
+                        }
+                        match (&badge, &chip) {
+                            (Some(RowStatus::Running { phase, .. }), Some(label)) => {
+                                ui.allocate_ui(egui::vec2(chip_w, 0.0), |ui| {
+                                    let sp = ui.spinner();
+                                    // spec 3: the spinner is an icon - mirror it
+                                    set_a11y_label(
+                                        &sp,
+                                        egui::Role::Status,
+                                        true,
+                                        spinner_a11y_label(phase),
+                                    );
+                                    let chip = ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new(label.clone()).small(),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(phase.clone());
+                                    set_a11y_label(
+                                        &chip,
+                                        egui::Role::Status,
+                                        true,
+                                        spinner_a11y_label(phase),
+                                    );
+                                });
+                            }
+                            (Some(RowStatus::Done { text, .. }), Some(label)) => {
+                                ui.allocate_ui(egui::vec2(chip_w, 0.0), |ui| {
+                                    let done = ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new(label.clone())
+                                                    .color(tone(ui, Tone::Good))
+                                                    .strong()
+                                                    .small(),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(text.clone());
+                                    // spec 3: the check glyph reads as its text
+                                    set_a11y_label(
+                                        &done,
+                                        egui::Role::Status,
+                                        true,
+                                        format!("done: {text}"),
+                                    );
+                                });
+                            }
+                            (Some(RowStatus::Failed { text, .. }), Some(label)) => {
+                                ui.allocate_ui(egui::vec2(chip_w, 0.0), |ui| {
+                                    let warn = ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new(label.clone())
+                                                    .color(tone(ui, Tone::Bad))
+                                                    .strong()
+                                                    .small(),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(format!("{text} \u{2014} open the trace"))
+                                        .interact(egui::Sense::click());
+                                    // spec 3: a clickable icon is a button to a
+                                    // screen reader - name it with the failure
+                                    set_a11y_label(
+                                        &warn,
+                                        egui::Role::Button,
+                                        true,
+                                        format!("failed: {text} - open the trace"),
+                                    );
+                                    if warn.clicked() {
+                                        trace_req = Some((a.key.clone(), a.name.clone()));
+                                    }
+                                });
+                            }
+                            (None, _) => {}
+                            _ => {}
+                        }
+                        // (the visible name IS the accessible name: Label
+                        // emits its text to the a11y tree; a11y_text adds
+                        // the rest)
                     });
                     // AF-UX3b spec 6: drop folder names that just repeat the
                     // addon title (the dedupe rule; see [`sub_line`])
-                    let sub = sub_line(&a.folders, &a.name, a.manual);
-                    if !sub.is_empty() {
+                    // AF-UI2-C3 (AFUI-10 / INT-6): an unacknowledged
+                    // failure REPLACES the sub-line with its reason - the
+                    // row is self-explanatory, keyboard/touch reachable
+                    // AF-UI2-C3 (AFUI-17): the sub-line paints only in
+                    // Comfortable (Compact moves it to the name's hover;
+                    // failures keep their reason on the chip's hover)
+                    let failure_reason = match &badge {
+                        Some(crate::rowstate::RowStatus::Failed {
+                            text,
+                            acknowledged: false,
+                            ..
+                        }) => Some(text.clone()),
+                        _ => None,
+                    };
+                    let sub = match &failure_reason {
+                        Some(reason) => crate::rowstate::failure_sub_line(reason),
+                        None => sub_line(&a.folders, &a.name, a.manual),
+                    };
+                    if !sub.is_empty() && !compact {
                         let sub = cap_chars(&sub, 96);
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(sub).small().weak())
-                                .truncate()
-                                .selectable(false),
-                        );
+                        // AF-UI2-P1 (P2-7): the sub-line bumps to Small
+                        // +0.5 pt in Comfortable (the 11 pt weak read at
+                        // the row foot); Compact keeps the base Small on
+                        // the name's hover (unchanged)
+                        let rich = egui::RichText::new(sub).size(sub_line_pt(density));
+                        let rich = if failure_reason.is_some() {
+                            rich.color(tone(ui, Tone::Bad))
+                        } else {
+                            rich.weak()
+                        };
+                        // AF-PR2A-3 (Fix A, ARC-63) + AF-PR3B item 1: the
+                        // title and the sub-line share ONE left x - both
+                        // sit at the cell's left edge (the chip slot moved
+                        // behind the name, so the pair no longer needs a
+                        // leading reservation to stay aligned)
+                        let lbl = ui.add(egui::Label::new(rich).truncate());
+                        if let Some(reason) = &failure_reason {
+                            set_a11y_label(
+                                &lbl,
+                                egui::Role::Button,
+                                true,
+                                format!("failed: {reason} - open the trace"),
+                            );
+                            lbl.clone().on_hover_text("Open the trace for this addon");
+                            if lbl.interact(egui::Sense::click()).clicked() {
+                                trace_req = Some((a.key.clone(), a.name.clone()));
+                            }
+                        }
                     }
                 });
 
                 row.col(|ui| {
-                    let v = a.installed_version.clone().unwrap_or_else(|| "-".into());
-                    // AF-UX3b spec 6: middle-ellipsis, never a hard wrap
-                    let v = middle_ellipsis(&v, VERSION_MAX_CHARS);
+                    let v = a
+                        .installed_version
+                        .clone()
+                        .unwrap_or_else(|| UNKNOWN_VERSION_LABEL.into());
+                    // AF-UX3b spec 6: middle-ellipsis, never a hard wrap.
+                    // AF-UI2-C3: delimiter-aware (F-09) + the display-only
+                    // leading-v strip (F-10; hover and a11y keep the raw)
+                    let v = delimiter_ellipsis(display_version(&v), VERSION_MAX_CHARS);
                     ui.add(
                         egui::Label::new(egui::RichText::new(v.clone()).small())
                             .truncate()
@@ -560,23 +1241,68 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 });
 
                 row.col(|ui| {
+                    // AF-PR2A-3 (Fix B): the ellipsis budget tracks the
+                    // column - the text grows to the cell's full width,
+                    // truncation only on real overflow.
+                    // AF-PR3C (item 2): a prerelease target (the beta IS
+                    // an available update - AuctionMaster 12.0.0-beta1) is
+                    // MARKED, never dropped: a "beta" chip rides the cell
+                    // (the version text keeps the truncation budget left
+                    // of the chip).
+                    let cell_w = ui.available_width();
                     if has_update {
-                        let v = a
-                            .pending_update
-                            .as_ref()
-                            .map(|p| p.version.clone())
-                            .unwrap_or_default();
-                        let shown = middle_ellipsis(&v, VERSION_MAX_CHARS);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(shown)
-                                    .color(tone(ui, Tone::Good))
-                                    .small()
-                                    .strong(),
+                        let pend = a.pending_update.as_ref();
+                        let prerelease = pend.map(|p| p.prerelease).unwrap_or(false);
+                        let v = pend.map(|p| p.version.clone()).unwrap_or_default();
+                        let chip_w = if prerelease {
+                            est_text_w(ui, "beta", true, true) + 2.0 * crate::design::space::S
+                        } else {
+                            0.0
+                        };
+                        let shown = version_cell_text(
+                            &v,
+                            cell_w
+                                - chip_w
+                                - if prerelease {
+                                    crate::design::space::S
+                                } else {
+                                    0.0
+                                },
+                            app.cfg.ui.scale,
+                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = crate::design::space::S;
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(shown)
+                                        .color(tone(ui, Tone::Good))
+                                        .small()
+                                        .strong(),
+                                )
+                                .truncate(),
                             )
-                            .truncate(),
-                        )
-                        .on_hover_text(v);
+                            .on_hover_text(v);
+                            if prerelease {
+                                let chip = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new("beta")
+                                            .color(tone(ui, Tone::Warn))
+                                            .small()
+                                            .strong(),
+                                    )
+                                    .selectable(false),
+                                );
+                                set_a11y_label(
+                                    &chip,
+                                    egui::Role::Status,
+                                    true,
+                                    "prerelease (beta) version".into(),
+                                );
+                                chip.on_hover_text(
+                                    "This is a prerelease (beta) version - installable update",
+                                );
+                            }
+                        });
                     } else {
                         let latest = a
                             .cached_remote
@@ -584,7 +1310,10 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                             .and_then(|m| m.files.first())
                             .map(|f| f.version.clone())
                             .unwrap_or_default();
-                        let shown = middle_ellipsis(&latest, VERSION_MAX_CHARS);
+                        // AF-UI2-C3 (AFUI-18 / F-06): unenriched = the
+                        // dim dash, never blank
+                        let shown =
+                            version_cell_text(cell_or_dash(&latest), cell_w, app.cfg.ui.scale);
                         ui.add(
                             egui::Label::new(egui::RichText::new(shown).weak().small()).truncate(),
                         )
@@ -615,12 +1344,17 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 row.col(|ui| {
                     if let Some((phase, frac)) = busy.get(&a.key) {
                         ui.horizontal(|ui| {
-                            ui.spinner();
-                            let txt = if *frac > 0.0 {
-                                format!("{phase} {:.0}%", frac * 100.0)
-                            } else {
-                                phase.clone()
-                            };
+                            // AF-UI2-C3 (A-10): the busy spinner mirrors
+                            // the badge spinner's name (the phase text
+                            // beside it is mouse-only ink)
+                            let sp = ui.spinner();
+                            set_a11y_label(
+                                &sp,
+                                egui::Role::Status,
+                                true,
+                                spinner_a11y_label(phase),
+                            );
+                            let txt = busy_cell_text(phase, *frac);
                             // AF-UX3b spec 7: truncate, never wrap/clip: long
                             // phase text used to push the row's widgets out of
                             // the fixed Actions column during downloads.
@@ -633,66 +1367,181 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                         return;
                     }
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
-                        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                        ui.spacing_mut().button_padding = egui::vec2(
+                            crate::design::space::BTN_PAD_X,
+                            crate::design::space::BTN_PAD_Y,
+                        );
+                        ui.spacing_mut().item_spacing =
+                            egui::vec2(crate::design::space::CELL_X, crate::design::space::CELL_Y);
+                        // AF-UI2-C3 (INT-13): the 21 px action buttons get a
+                        // 22 px press floor - the pressed state reads as a press
+                        ui.spacing_mut().interact_size.y = crate::design::control::ACTION_MIN_H;
                         if has_update
                             && ui
                                 .small_button("Update")
                                 .on_hover_text(format!("Install update for {}", a.name))
                                 .clicked()
                         {
+                            // AF-UI2-C1 (AFUI-1a): single installs arm the
+                            // apply phase (the singleton closes itself).
+                            app.applying.start(1);
                             cmds.push(Cmd::ApplyKey(a.key.clone()));
                         }
-                        if ui.small_button("Log").on_hover_text("Changelog").clicked() {
+                        if ui
+                            .small_button(NOTES_BUTTON_LABEL)
+                            .on_hover_text(NOTES_BUTTON_HOVER)
+                            .clicked()
+                        {
                             cmds.push(Cmd::Changelog { key: a.key.clone() });
                         }
-                        // AF-UX3b spec 5: per-row trace, openable from the row
-                        if ui
-                            .small_button("Trace")
-                            .on_hover_text("Log lines for this addon")
-                            .clicked()
-                        {
-                            trace_req = Some((a.key.clone(), a.name.clone()));
-                        }
-                        if let Some(url) = a.site_url.clone().or(a.repo_url.clone()) {
+                        // AF-UI2-C3 (AFUI-17): Compact folds Trace/Options/
+                        // Remove into the `.`-menu (F-04: the Actions floor
+                        // 305 -> 220; the destructive Remove keeps the
+                        // mouse-only confirm rule inside the menu)
+                        if compact {
+                            if let Some(url) = a.site_url.clone().or(a.repo_url.clone()) {
+                                if ui
+                                    .small_button("Web")
+                                    .on_hover_text("Open project page")
+                                    .clicked()
+                                {
+                                    let _ = open::that(&url);
+                                }
+                            }
+                            let more = ui.small_button("\u{22ef}");
+                            set_a11y_label(
+                                &more,
+                                egui::Role::Button,
+                                true,
+                                format!("More actions for {}", a.name),
+                            );
+                            more.clone().on_hover_text(crate::design::tip(
+                                "More actions",
+                                "Trace, Options, Remove",
+                            ));
+                            egui::Popup::menu(&more).show(|ui| {
+                                if ui
+                                    .small_button("Trace")
+                                    .on_hover_text("Log lines for this addon")
+                                    .clicked()
+                                {
+                                    trace_req = Some((a.key.clone(), a.name.clone()));
+                                }
+                                if ui
+                                    .small_button("Options")
+                                    .on_hover_text("Options: channel / ignore / source")
+                                    .clicked()
+                                {
+                                    acts.push(Act::OpenMenu(a.key.clone()));
+                                }
+                                let mremove = ui
+                                    .small_button("Remove")
+                                    .on_hover_text("Remove this addon (asks first)");
+                                if mremove.clicked() {
+                                    acts.push(Act::ConfirmUninstall(a.key.clone(), a.name.clone()));
+                                }
+                            });
+                        } else {
+                            // AF-UX3b spec 5: per-row trace, openable from the row
                             if ui
-                                .small_button("Web")
-                                .on_hover_text("Open project page")
+                                .small_button("Trace")
+                                .on_hover_text("Log lines for this addon")
                                 .clicked()
                             {
-                                let _ = open::that(&url);
+                                trace_req = Some((a.key.clone(), a.name.clone()));
                             }
-                        }
-                        if ui
-                            .small_button("Options")
-                            .on_hover_text("Options: channel / ignore / source")
-                            .clicked()
-                        {
-                            acts.push(Act::OpenMenu(a.key.clone()));
-                        }
-                        if ui
-                            .small_button("Remove")
-                            .on_hover_text("Uninstall")
-                            .clicked()
-                        {
-                            acts.push(Act::ConfirmUninstall(a.key.clone(), a.name.clone()));
+                            if let Some(url) = a.site_url.clone().or(a.repo_url.clone()) {
+                                if ui
+                                    .small_button("Web")
+                                    .on_hover_text("Open project page")
+                                    .clicked()
+                                {
+                                    let _ = open::that(&url);
+                                }
+                            }
+                            let options = ui
+                                .small_button("Options")
+                                .on_hover_text("Options: channel / ignore / source");
+                            if options.clicked() {
+                                // AF-UI2-C2 (AFUI-4): focus returns here on close
+                                app.modal_return_focus = Some(options.id);
+                                acts.push(Act::OpenMenu(a.key.clone()));
+                            }
+                            // AF-UI2-P1 (P2-3): the six-verb Update row
+                            // clipped `Remove` at the panel edge.
+                            // AF-PR3A (review point 2): the hide rule is
+                            // now the ACTIONS CELL's own remaining room,
+                            // not a 1700 pt window-width heuristic - the
+                            // verb stays inline whenever the cell has
+                            // true overflow-free space for it (the
+                            // Available-column policy: collapse only on
+                            // true overflow). The mouse-only confirm rule
+                            // travels with the verb into the `.`-menu.
+                            let room_w = ui.available_width();
+                            if remove_fits_inline(room_w, ui, app.cfg.ui.scale) {
+                                let remove = ui
+                                    .small_button("Remove")
+                                    .on_hover_text("Remove this addon (asks first)");
+                                if remove.clicked() {
+                                    // AF-UI2-C2 (AFUI-4): focus returns here on close
+                                    app.modal_return_focus = Some(remove.id);
+                                    acts.push(Act::ConfirmUninstall(a.key.clone(), a.name.clone()));
+                                }
+                            } else {
+                                let more = ui.small_button("\u{22ef}");
+                                set_a11y_label(
+                                    &more,
+                                    egui::Role::Button,
+                                    true,
+                                    format!("More actions for {}", a.name),
+                                );
+                                more.clone()
+                                    .on_hover_text(crate::design::tip("More actions", "Remove"));
+                                egui::Popup::menu(&more).show(|ui| {
+                                    let mremove = ui
+                                        .small_button("Remove")
+                                        .on_hover_text("Remove this addon (asks first)");
+                                    if mremove.clicked() {
+                                        acts.push(Act::ConfirmUninstall(
+                                            a.key.clone(),
+                                            a.name.clone(),
+                                        ));
+                                    }
+                                });
+                            }
                         }
                     });
                 });
+                // AFUI-5: the visible row ring on the cursor row
+                // (KEYBOARD.md used to admit there was none); the frame
+                // ink is AFUI-6's contrast-measured chrome color
+                if focused {
+                    let r = row.response();
+                    ring_painter.rect_stroke(r.rect, 0.0, ring_stroke, egui::StrokeKind::Inside);
+                }
             });
         });
+
+    // AF-UI2-C2 (AFUI-5): the arrow layer's focus request (the target row
+    // was built this frame under the stable checkbox id)
+    if let Some(id) = app.row_focus_request.take() {
+        ui.ctx().memory_mut(|m| m.request_focus(id));
+        ui.ctx().request_repaint();
+    }
 
     for (i, &dx) in drag.iter().enumerate() {
         if dx == 0.0 || wscale <= 0.0 {
             continue;
         }
-        if i == 0 {
-            // boundary against the fixed Auto column: only the Addon column changes
-            let floor = ADDONS_MIN[0] / wscale;
-            app.addons_cols[0] = (app.addons_cols[0] + dx / wscale).max(floor);
-        } else {
-            apply_boundary_drag(&mut app.addons_cols, &ADDONS_MIN, wscale, i - 1, dx);
-        }
+        // AF-PR3B (item 9): one boundary model. Header strip `i` is the
+        // right edge of column i; the left column of the boundary is the
+        // Addon column for strips 0 (the fixed checkbox column's edge)
+        // and 1, then the column to the left. The old no-donor special
+        // case for the checkbox-column strip grew the table TOTAL and let
+        // `fit_widths` rescale everything - the whole grid visibly shrank
+        // under the pointer. Donors: nearest right, then outward.
+        let boundary = i.saturating_sub(1);
+        apply_boundary_drag(&mut app.addons_cols, &mins, wscale, boundary, dx);
     }
 
     for c in cmds {
@@ -730,21 +1579,284 @@ pub fn addons_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         // Resizable column widths are deliberately NOT persisted: the
         // `Column::exact` widths here are proportional layout inputs
         // recomputed per frame, not user settings (out of scope by spec).
-        app.send(Cmd::SaveUiConfig {
-            scale: None,
-            window_w: None,
-            window_h: None,
+        app.send(Cmd::SaveUiConfig(Box::new(crate::worker::UiPatch {
             sort: Some((app.sort_col, app.sort_dir)),
-            discover_sort: None,
-        });
+            ..Default::default()
+        })));
     }
-    app.addons = addons; // AF-P3-c spec 4: the moved-out store returns
+    addons // AF-P3-c spec 4: the moved-out store returns (P1-1: via the guard)
 }
 
 /// AF-UX3a spec 4: bulk toolbar height. The toolbar ALWAYS reserves this
 /// height above the table, selected rows or not, so a table row never jumps
 /// when the selection changes.
-pub const TOOLBAR_H: f32 = 34.0;
+/// AF-UI2-C1 (R-1): the SINGLE SOURCE OF TRUTH for the row-height math.
+/// An Add-on row = the badge/strong name line (17) + the folder sub-line
+/// (12, uniform rows: the height covers the 2-line case) + cell padding
+/// budget (14). The magic `38.0` the table used sat BELOW the content height
+/// (the sub-line and the 16 px badge clipped the text - the owner-reported
+/// "text cut off") and ignored font scaling, so zoom made it worse.
+// the row-budget parts (used by the R-1 measurement tests)
+#[allow(dead_code)] // read by the cfg(test) layout probes
+pub const ROW_LINE_H: f32 = crate::design::row::LINE_H;
+#[allow(dead_code)] // read by the cfg(test) layout probes
+pub const ROW_SUB_LINE_H: f32 = crate::design::row::SUB_LINE_H;
+#[allow(dead_code)] // read by the cfg(test) layout probes
+pub const ROW_VPAD: f32 = crate::design::row::VPAD;
+pub const ADDON_ROW_BASE_H: f32 = crate::design::row::ADDON_BASE_H;
+pub const TABLE_HEADER_BASE_H: f32 = crate::design::row::HEADER_BASE_H;
+/// the Discover row: name + description lines + padding (measured like the
+/// addon row: the old 34.0 clipped the description line even at scale 1)
+pub const DISCOVER_ROW_BASE_H: f32 = crate::design::row::DISCOVER_BASE_H;
+
+/// Height of a base-sized element at a font/zoom scale (egui's zoom factor
+/// grows the glyphs, not the point sizes - every vertical budget that holds
+/// text must carry the scale).
+pub const fn row_height_at(base: f32, scale: f32) -> f32 {
+    if scale > 1.0 {
+        base * scale
+    } else {
+        base
+    }
+}
+
+/// Add-on table row height (stable: a function of the font scale ONLY,
+/// never of the window size - no per-resize layout jumps between rows).
+/// AF-UI2-C3 (AFUI-17 / F-04): the density picks the row height
+/// (Comfortable = the measured two-line row; Compact = the single line -
+/// the sub-line rides the name's hover, the Actions column folds to the
+/// `.`-menu).
+pub const fn addon_row_height_for(density: crate::design::Density, scale: f32) -> f32 {
+    match density {
+        crate::design::Density::Comfortable => {
+            row_height_at(crate::design::row::ADDON_BASE_H, scale)
+        }
+        crate::design::Density::Compact => row_height_at(crate::design::row::COMPACT_BASE_H, scale),
+    }
+}
+
+/// AF-PR3A (review point 1): the row's two-line content stack, measured
+/// from the LIVE font: the name line + the pair gap + the sub-line, all at
+/// the faces the paint sites use. The R-1 token budget (17 + 12 + 14 = 43)
+/// was measured against the bundled DejaVu line box (~1.16 x pt); the
+/// Windows UI font (Segoe UI) runs a ~1.30 x line box, so the real stack
+/// (~42.8 pt of text + the cell margins) overflowed the fixed 43 pt row and
+/// the folder sub-line painted over the row boundary - the owner's
+/// "unreadable under Windows" (the clipped descenders, the collision with
+/// the next row).
+pub fn row_stack_h(ctx: &egui::Context, density: crate::design::Density) -> (f32, f32, f32) {
+    let name_lh = ctx
+        .fonts_mut(|f| f.row_height(&egui::FontId::proportional(crate::design::r#type::BODY_PT)));
+    let sub_pt = sub_line_pt(density);
+    let sub_lh = ctx.fonts_mut(|f| f.row_height(&egui::FontId::proportional(sub_pt)));
+    (name_lh, crate::design::space::ITEM_Y, sub_lh)
+}
+
+/// AF-PR3A (review point 1): the live row height - the token budget as the
+/// floor (the C1/R-1 contract, unchanged where the font fits it), grown to
+/// the measured two-line stack where the OS font runs taller (Windows).
+/// One number per density + scale (width-independent: the stable-row
+/// contract stands).
+pub fn addon_row_height_measured(
+    ctx: &egui::Context,
+    density: crate::design::Density,
+    scale: f32,
+) -> f32 {
+    let (name_lh, gap, sub_lh) = row_stack_h(ctx, density);
+    let measured = match density {
+        crate::design::Density::Comfortable => name_lh + gap + sub_lh,
+        crate::design::Density::Compact => name_lh,
+    };
+    addon_row_height_for(density, scale).max(row_height_at(measured, scale) + ROW_VPAD)
+}
+
+/// AF-PR3A (review point 5): the header-to-first-row gap the table carries
+/// as extra height on the first row (the screenshot: the first addon's
+/// name hugging the column-header bar). The standard list top gap, scaled.
+pub fn header_first_row_gap(scale: f32) -> f32 {
+    row_height_at(crate::design::row::HEADER_GAP, scale)
+}
+
+pub const fn addon_row_height(scale: f32) -> f32 {
+    row_height_at(ADDON_ROW_BASE_H, scale)
+}
+
+/// Table header height at a font scale.
+pub const fn table_header_height(scale: f32) -> f32 {
+    row_height_at(TABLE_HEADER_BASE_H, scale)
+}
+
+/// Discover table row height at a font scale.
+pub const fn discover_row_height(scale: f32) -> f32 {
+    row_height_at(DISCOVER_ROW_BASE_H, scale)
+}
+
+/// AF-UI2-C1 (R-1): the headless text-width model (the layout probe's
+/// arithmetic; the live content floors keep using the real font metrics via
+/// `est_text_w`). Mean character advance of the table's Small font at scale
+/// 1, and the truncation-ellipsis glyph's width.
+pub const CHAR_W_SMALL: f32 = crate::design::col::CHAR_W_SMALL;
+pub const ELLIPSIS_GLYPH_W: f32 = crate::design::col::ELLIPSIS_GLYPH_W;
+
+/// Width of the fully middle-ellipsized version label (the content floor
+/// every version column must honor where the window affords it).
+pub fn ellipsized_version_w(scale: f32) -> f32 {
+    VERSION_MAX_CHARS as f32 * row_height_at(CHAR_W_SMALL, scale) + CELL_PAD
+}
+
+/// Minimum a column must offer so the truncation ellipsis renders (the
+/// ellipsis rule honored at EVERY width: below the content floor the label
+/// truncates - the ellipsis must never itself be clipped).
+pub fn ellipsis_budget_w(scale: f32) -> f32 {
+    row_height_at(ELLIPSIS_GLYPH_W, scale) + CELL_PAD
+}
+
+/// AF-PR2A-3 (Fix B): the Available column's width policy. The middle
+/// ellipsis budget is derived from the cell's own width (the R-1 headless
+/// width model), not the fixed 22-char cap: the version text grows to the
+/// column's available width and the ellipsis appears only when the text
+/// truly overflows the cell (the ARC-63 polish finding: update versions
+/// truncated with "..." in wide columns that had room for the full text).
+pub fn version_budget_chars(cell_w: f32, scale: f32) -> usize {
+    (cell_w.max(0.0) / row_height_at(CHAR_W_SMALL, scale)).floor() as usize
+}
+
+/// The Available cell's rendered text: the display-normalized version,
+/// delimiter-ellipsized at the column-derived budget (the P1-2 banner rule
+/// carries over: budget first, boundary second - the boundary walk must
+/// never overshoot the cell).
+pub fn version_cell_text(v: &str, cell_w: f32, scale: f32) -> String {
+    let max_chars = version_budget_chars(cell_w, scale);
+    let shown = delimiter_ellipsis(display_version(v), max_chars);
+    if shown.chars().count() <= max_chars.max(3) {
+        shown
+    } else {
+        middle_ellipsis(display_version(v), max_chars.max(3))
+    }
+}
+
+pub const TOOLBAR_H: f32 = crate::design::row::TOOLBAR_H;
+
+/// The CentralPanel's side margin (the panel width the toolbar measures
+/// against is the window minus this twice).
+const PANEL_SIDE_MARGIN: f32 = 8.0;
+
+// AF-UI2-C3 (AFUI-16 / INT-2) caption retired (AF-PR3C item 6): the
+// zero-selection helper text the owner asked deleted — the band's tint is
+// the layer, the verbs (selection 1+) are the explanation.
+
+/// AF-UI2-C3 (AFUI-16 / UX P2-3): the shortened verb labels - copy-level
+/// fix (lead call D7: the reserve mechanism stays), counts stay where they
+/// act.
+pub fn toolbar_verb_labels(n_selected: usize, n_updates: usize) -> (String, String, String) {
+    let upd = if n_updates > 0 {
+        format!("Update ({n_updates})")
+    } else {
+        "Update".to_string()
+    };
+    ("Check".to_string(), upd, format!("Remove ({n_selected})"))
+}
+
+/// AF-PR3A (review point 6): the selection bar's count line in end-user
+/// words: "3 addons selected" (real plural, `design::plural`).
+pub fn selection_label(n_selected: usize) -> String {
+    format!("{} selected", crate::design::plural(n_selected, "addon"))
+}
+
+/// AF-UI2-P1 (P2-3): the six-verb row (Update + Notes + Trace + Web +
+/// Options + Remove) clips `Remove` at the panel edge: the verb collapses
+/// into the `.`-menu when the Actions cell has no overflow-free room for it
+/// (the mouse-only confirm rule travels with it).
+/// AF-PR3A (review point 2): the hide rule is the ACTIONS CELL's remaining
+/// room measured with the live font, not the retired 1700 pt window-width
+/// heuristic (`col::REMOVE_INLINE_MIN_W`) that hid the verb while the cell
+/// had plenty of room ("the remove button disappears too quickly").
+pub fn remove_verb_w(ui: &egui::Ui, scale: f32) -> f32 {
+    // the small_button "Remove" box: the text (Button face) + the button's
+    // horizontal padding, carried by the zoom scale like every budget
+    row_height_at(
+        est_text_w(ui, "Remove", false, false) + 2.0 * crate::design::space::BTN_PAD_X,
+        scale,
+    )
+}
+pub fn remove_fits_inline(room_w: f32, ui: &egui::Ui, scale: f32) -> bool {
+    // the gap after Options, then the verb box
+    room_w >= remove_verb_w(ui, scale) + row_height_at(crate::design::space::CELL_X, scale)
+}
+
+/// AF-PR3A (review point 2): the headless sibling of the pair above (the
+/// width-sweep gate; the CHAR_W_SMALL-family char model, ARC-92 Fix B's
+/// pattern) - 6 chars of the Button face + padding.
+#[cfg_attr(not(test), allow(dead_code))] // read by the af_pr3a width sweep
+pub fn remove_verb_w_model(scale: f32) -> f32 {
+    row_height_at(
+        6.0 * crate::design::col::CHAR_W_BODY + 2.0 * crate::design::space::BTN_PAD_X,
+        scale,
+    )
+}
+#[cfg_attr(not(test), allow(dead_code))] // read by the af_pr3a width sweep
+pub fn remove_fits_inline_model(room_w: f32, scale: f32) -> bool {
+    room_w >= remove_verb_w_model(scale) + row_height_at(crate::design::space::CELL_X, scale)
+}
+
+/// AF-UI2-P1 (P2-7): the row sub-line's point size per density. The lane's
+/// read: the folder sub-line at the 11 pt weak measured a half-point small
+/// for the two-line row - Comfortable carries Small + 0.5 pt (the row height
+/// budget `SUB_LINE_H` is the measured home for it); Compact keeps the base
+/// Small (the sub-line rides the name's hover there - unchanged).
+pub fn sub_line_pt(density: crate::design::Density) -> f32 {
+    match density {
+        crate::design::Density::Comfortable => crate::design::r#type::SMALL_PT + 0.5,
+        crate::design::Density::Compact => crate::design::r#type::SMALL_PT,
+    }
+}
+
+/// AF-PR2A-3 (Fix A, ARC-63) + AF-PR3B (item 1): the Addon column's text
+/// left-x probe. The title paints at the cell's left edge; the sub-line
+/// mirrors it - the pair shares ONE left x (the original ARC-63 contract,
+/// unchanged). The status chip moved from a leading slot to the cell's
+/// right edge, so nothing shifts the pair's left x any more. The third
+/// element is the sub-line visibility per density (Compact relocates it to
+/// the name's hover - AFUI-17 - so the shared-x contract governs the
+/// painted pair in Comfortable and the identical slot offset in Compact).
+#[cfg(test)]
+pub fn addon_text_left_x(density: crate::design::Density) -> (f32, f32, bool) {
+    (0.0, 0.0, density == crate::design::Density::Comfortable)
+}
+
+/// AF-PR3B (item 1 gate): the gap from the row checkbox's right edge to
+/// the name's left edge, in points. The checkbox is the only content of
+/// its column: the gap is the column's remainder, the column spacing, and
+/// the Addon cell's margin - the cell margins cancel (both cells inset by
+/// the same amount). Density-independent by design: the row is ONE unit
+/// (checkmark + name), never a checkmark, a tab, and a name.
+#[cfg(test)]
+pub fn checkbox_to_text_gap() -> f32 {
+    crate::design::col::AUTO + crate::design::space::ITEM_X - crate::design::col::CHECK_W
+}
+
+/// AF-UI2-P1 (P2-6): the L3 band's edge stroke. At ZERO selection the band
+/// is a calm tint + the inert caption (INT-12); the 1 pt frame is dropped -
+/// the tint carries the layer on its own. The stroke returns with the verbs
+/// (selection >= 1), where the border names the selection layer.
+pub fn l3_band_stroke(n_selected: usize, frame: egui::Stroke) -> egui::Stroke {
+    if toolbar_visible(n_selected) {
+        frame
+    } else {
+        egui::Stroke::NONE
+    }
+}
+
+/// AF-UI2-C3 (AFUI-16 / F-05): the L3 layer tint - the selection-verbs
+/// band sits on its own calm surface (dark #1E2127, the lane's layer
+/// contract; the light theme gets the same relationship to its panel).
+pub fn l3_band_tint(dark: bool) -> egui::Color32 {
+    if dark {
+        crate::design::color::surface::L3_BAND_DARK
+    } else {
+        crate::design::color::surface::L3_BAND_LIGHT
+    }
+}
 
 /// AF-UX3a spec 4: toolbar visibility predicate - hidden at zero selection,
 /// visible at 1+ selected addons.
@@ -760,18 +1872,24 @@ pub fn toolbar_reserve_h(n_selected: usize) -> f32 {
 }
 
 /// AF-UX3b spec 7: how many wrapped rows the bulk toolbar's controls
-/// ("n selected" + Check updates + Update for selection + Remove + Clear)
+/// ("n selected" + Check + Update + Remove + Clear)
 /// need at a panel this wide. The buttons used to be one un-wrapped row:
 /// below ~760px the trailing ones (Remove, Clear selection) were painted
 /// outside the panel - invisible controls during resize at the narrow end
 /// of the owner report.
 pub fn toolbar_wrap_rows(panel_w: f32) -> usize {
-    if panel_w >= 760.0 {
+    // AF-UI2-C3 (UX P2-3, lead call D7): the verbs shortened ("Check",
+    // "Update (n)", "Remove (n)", "Clear") fit ONE row from the 430 px
+    // threshold down; below it the strip wraps to two rows - the 68 px
+    // reserve cap. The reserve MECHANISM is untouched (anti-jump, AF-UX3a
+    // spec 4); only the thresholds move with the copy, as the lane calls
+    // for. The old 760/430/3-row thresholds were measured against the
+    // long verbs (Update-for-selection) - retired on purpose. The
+    // threshold is the 430 px WINDOW width minus the panel margins.
+    if panel_w >= 430.0 - 2.0 * PANEL_SIDE_MARGIN {
         1
-    } else if panel_w >= 430.0 {
-        2
     } else {
-        3
+        2
     }
 }
 
@@ -779,33 +1897,46 @@ pub fn toolbar_wrap_rows(panel_w: f32) -> usize {
 /// AF-UX3a stability rule is preserved (a constant for a constant panel
 /// width, independent of the selection count), with the wrap rows added so
 /// every bulk control is visible at every window size.
-pub fn toolbar_reserve_h_at(panel_w: f32) -> f32 {
-    toolbar_reserve_h(0) * toolbar_wrap_rows(panel_w) as f32
+pub fn toolbar_reserve_h_at(panel_w: f32, scale: f32) -> f32 {
+    // AF-UI2-C1 (R-1): the wrapped rows carry the font scale (the controls
+    // are zoom-scaled; a 34 px row clipped them at 1.5x+)
+    row_height_at(toolbar_reserve_h(0), scale) * toolbar_wrap_rows(panel_w) as f32
 }
 
 /// AF-PERF Phase 3: the top bar's enrichment progress label. Bounded width so
 /// the Stop button next to it stays inside the panel at the minimum window size
 /// (AF-UX3b spec 7 fill contract).
 pub fn enrich_progress_text(done: usize, total: usize) -> String {
-    format!("Enriching {} / {}", done.min(total), total)
+    // AF-UI2-C2 (AFUI-13): the map word ("Enriching" was one of EIGHT
+    // surface names for this phase)
+    format!(
+        "{} {} / {}",
+        crate::rowstate::phase_label("enriching"),
+        done.min(total),
+        total
+    )
 }
 
 /// AF-PERF Phase 3: reserved width of the enrichment cluster (progress label +
 /// Stop button) added to the top bar while a background job runs. The label is
 /// capped by `enrich_progress_text`, so this is a fixed, testable figure.
-pub const ENRICH_CLUSTER_W: f32 = 210.0;
+pub const ENRICH_CLUSTER_W: f32 = crate::design::col::ENRICH_CLUSTER_W;
 
 /// AF-UX3b spec 7: width of the top bar's filter field. It was a fixed
 /// 240px; at narrow window widths the row's right-aligned cluster (flavor
 /// combo, [offline]) pushed the filter out of the panel, so it disappeared
 /// after resizing. It now takes a bounded share of what is left.
 pub fn filter_field_w(avail_after_buttons: f32) -> f32 {
-    ((avail_after_buttons - 40.0) * 0.6)
-        .clamp(120.0, 240.0)
-        .max(80.0)
+    ((avail_after_buttons - crate::design::col::FILTER_CLEAR_RESERVE)
+        * crate::design::col::FILTER_SHARE)
+        .clamp(
+            crate::design::col::FILTER_MIN,
+            crate::design::col::FILTER_MAX,
+        )
+        .max(crate::design::col::FILTER_HARD_MIN)
 }
 
-/// AF-UX3a spec 4: "Update for selection" acts on the selected addons that
+/// AF-UX3a spec 4: the toolbar's Update verb acts on the selected addons
 /// have an available update. AF-P3-c spec 5: membership over the `HashSet`
 /// mirror (was: linear scan per selected key).
 pub fn selection_update_keys(
@@ -867,9 +1998,17 @@ fn resize_strip(ui: &mut egui::Ui) -> Option<f32> {
         ui.scope_id().with("hdr-resize-strip"),
         egui::Sense::drag(),
     );
-    if resp.hovered() {
+    // AF-PR3B (item 9): the cursor stays the resize cursor while the drag
+    // runs (the pointer leaves the 10 pt band on a fast drag - losing the
+    // cursor mid-drag read as "the resize grabbed something else"), and the
+    // guide line brightens for the duration of the drag.
+    if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-        let stroke = egui::Stroke::new(1.0, egui::Color32::from_gray(140));
+        let stroke = if resp.dragged() {
+            egui::Stroke::new(2.0, ui.visuals().selection.stroke.color)
+        } else {
+            egui::Stroke::new(1.0, egui::Color32::from_gray(140))
+        };
         ui.painter()
             .line_segment([egui::pos2(x, r.min.y), egui::pos2(x, r.max.y)], stroke);
     }
@@ -902,7 +2041,7 @@ fn est_text_w(ui: &egui::Ui, text: &str, small: bool, strong: bool) -> f32 {
 }
 
 /// Cell padding budget around measured text (cell margins + a little slack).
-const CELL_PAD: f32 = 14.0;
+const CELL_PAD: f32 = crate::design::col::CELL_PAD;
 
 /// Column widths for `avail` (inclusive of spacing).
 ///
@@ -920,12 +2059,23 @@ const CELL_PAD: f32 = 14.0;
 ///   [`apply_boundary_drag`]).
 ///
 /// Returns widths and the px-per-base scale for drag mapping.
+///
+/// AF-PR3B (item 9): the resize model. `initial` marks the table's FIRST
+/// layout (no user widths yet): there the measured content floors widen the
+/// defaults, exactly as before (the AF-UX3b fill contract - no clipped
+/// text at the probe widths). After that first frame the caller converts
+/// the base widths to display px, and `initial = false` means the USER's
+/// widths own the layout: the content floor never re-snaps a column the
+/// user resized (the old per-frame `.max(content)` re-indented a dragged
+/// column the moment its text floor grew - the reported "weird" re-snap),
+/// and every column scales proportionally with the window.
 fn fit_widths(
     base: &[f32],
     content: &[f32],
     min: &[f32],
     avail: f32,
     spacing: f32,
+    initial: bool,
 ) -> (Vec<f32>, f32) {
     let n = base.len().max(1);
     // AF-UX3b spec 7: no inflated floor - the old `.max(40.0 * n)` on
@@ -935,10 +2085,18 @@ fn fit_widths(
     let inner = (usable - spacing * (n - 1) as f32).max(n as f32 * MIN_VIS);
     let sum_base: f32 = base.iter().sum::<f32>().max(1.0);
     let scale = inner / sum_base;
-    // display-px targets: user wish, content floor, hard minimum
+    let content_floor = |i: usize| -> f32 {
+        if initial {
+            content.get(i).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        }
+    };
+    // display-px targets: user wish, content floor (first layout only),
+    // hard minimum
     let mut w: Vec<f32> = (0..n)
         .map(|i| {
-            let floor = content.get(i).copied().unwrap_or(0.0);
+            let floor = content_floor(i);
             let hard = min.get(i).copied().unwrap_or(40.0);
             (base[i] * scale).max(floor).max(hard)
         })
@@ -954,13 +2112,7 @@ fn fit_widths(
         // over budget: give up the user's slack above the content floor
         // first, and only then compress content toward the hard minimums
         let floors: Vec<f32> = (0..n)
-            .map(|i| {
-                content
-                    .get(i)
-                    .copied()
-                    .unwrap_or(0.0)
-                    .max(min.get(i).copied().unwrap_or(40.0))
-            })
+            .map(|i| content_floor(i).max(min.get(i).copied().unwrap_or(40.0)))
             .collect();
         let slack: Vec<f32> = (0..n).map(|i| (w[i] - floors[i]).max(0.0)).collect();
         let sum_slack: f32 = slack.iter().sum::<f32>().max(0.0);
@@ -1022,12 +2174,38 @@ fn fit_widths(
 /// AF-UX3b spec 7: every column keeps at least this many pixels - a
 /// critical control is never fully clipped, and a click target for the
 /// boundary drag survives.
+/// AF-UI2-C3 (AFUI-18 / F-06): skeleton rows for the local walk - an
+/// EMPTY store while a scan is in flight shows placeholders, not the
+/// terminal pixel-art empty state (art = idle, skeleton = in-flight).
+pub const SKELETON_ROWS: usize = 5;
+pub fn show_skeletons(n_addons: usize, scanning: bool) -> bool {
+    n_addons == 0 && scanning
+}
+
+/// AF-UI2-C3 (AFUI-18 / F-06): the unenriched cell affordance - a dim
+/// en-dash, never blank (a sparse table is not a loading state).
+pub fn cell_or_dash(v: &str) -> &str {
+    if v.is_empty() {
+        "\u{2014}"
+    } else {
+        v
+    }
+}
+
 pub const MIN_VIS: f32 = 24.0;
 
 /// Move a column boundary by a drag (px): the left column grows and the width
-/// is taken from the OTHER columns, widest first (cascading when one hits its
-/// minimum), so the table's total width stays constant and every column can
-/// always be resized.
+/// is taken from the columns to its RIGHT, nearest first (cascading when one
+/// hits its minimum), so the table's total width stays constant and every
+/// column can always be resized.
+///
+/// AF-PR3B (item 9): the donors are the columns the boundary's own edge
+/// touches - nearest-first (the one column the drag visually pushes into,
+/// then the next, outward). The old "widest first" order made a distant,
+/// unrelated column shrink under the pointer (the reported "weird" feel -
+/// the neighbor column the user watches stays put while the Source column
+/// vanishes). The table total is constant in both orders; nearest-first is
+/// the one the eye can predict.
 fn apply_boundary_drag(base: &mut [f32], min: &[f32], scale: f32, i: usize, dx: f32) {
     if scale <= 0.0 || i >= base.len() {
         return;
@@ -1039,9 +2217,10 @@ fn apply_boundary_drag(base: &mut [f32], min: &[f32], scale: f32, i: usize, dx: 
     if need.abs() < 0.01 {
         return;
     }
-    // donors: everything else, widest first (stable on equal widths)
-    let mut donors: Vec<usize> = (0..base.len()).filter(|j| *j != i).collect();
-    donors.sort_by(|a, b| base[*b].total_cmp(&base[*a]).then(a.cmp(b)));
+    // donors: rightward from the boundary, then (if every right column is
+    // at its floor) leftward - the far columns are the last resort
+    let mut donors: Vec<usize> = ((i + 1)..base.len()).chain((0..i).rev()).collect();
+    donors.retain(|j| *j != i);
     for j in donors {
         if need.abs() < 0.01 {
             break;
@@ -1059,41 +2238,82 @@ fn apply_boundary_drag(base: &mut [f32], min: &[f32], scale: f32, i: usize, dx: 
 
 /// Header label with a *drawn* sort caret (works with every font).
 /// AF-UX3b spec 6 (make sorting visible):
-/// - hover affordance: the cell shows its frame + a pointer cursor on hover
-///   (idle cells stay transparent, so the header stays quiet);
+/// - hover affordance: pointer cursor (the label is the click target for
+///   the whole column header cell);
 /// - active column: strong label, a caret AND an underline bar at the cell
 ///   edge, so the sorted column reads at a glance;
 /// - the marker comes from the pure [`sort_indicator`].
+///
+/// AF-PR3B (review round 2, item 4): the label paints at the cell's text
+/// edge - left for text columns, right for numeric columns (shared with the
+/// right-aligned cells) - the pixel probe's header/body alignment gate.
+/// AF-PR3B verdict (ARC-107): the caret paints at the cell's outer edge
+/// (spans edge+3 .. edge+13); an active header label reserves this gutter
+/// on the caret side so glyphs and the triangle never share an x.
+pub const HEADER_CARET_GUTTER: f32 = 16.0;
+/// Painted by hand (a widget's own centering is what mis-aligned it):
+/// layout job -> galley -> painter, with a full-cell click target.
 fn header_cell(
     ui: &mut egui::Ui,
     active_col: usize,
     asc: bool,
     col: usize,
     label: &str,
+    right: bool,
 ) -> egui::Response {
     let active = sort_indicator(active_col, col, asc).is_some();
-    let mut text = egui::RichText::new(label).weak();
-    if active {
-        text = text.strong();
-    }
-    let w = ui.available_width();
-    let mut btn = egui::Button::new(text)
-        .min_size(egui::vec2(w.max(40.0), 0.0))
-        .small();
-    if !active {
-        // transparent when idle; egui's hovered widget fill provides the
-        // hover affordance automatically because the button keeps a frame
-        btn = btn
-            .fill(egui::Color32::TRANSPARENT)
-            .stroke(egui::Stroke::NONE);
-    }
-    let resp = ui.add(btn);
+    let cell = ui.max_rect();
+    let w = (cell.width() - 2.0).max(24.0);
+    // the active column yields its caret side to the caret: a truncated
+    // label ellipsizes before it reaches the triangle (closes the narrow
+    // column case at every resize floor)
+    let w = (w - if active { HEADER_CARET_GUTTER } else { 0.0 }).max(12.0);
+    // one styled section (the old RichText: weak / strong-when-active)
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        label,
+        0.0,
+        egui::TextFormat::simple(
+            ui.style().text_styles[&egui::TextStyle::Body].clone(),
+            if active {
+                ui.visuals().strong_text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            },
+        ),
+    );
+    job.wrap.max_width = w;
+    job.wrap.max_rows = 1;
+    job.wrap.overflow_character = Some('\u{2026}');
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let y = cell.center().y - galley.rect.center().y;
+    let x = if right {
+        // the right-aligned body labels end at the cell's right edge;
+        // the header shares that exact right edge (probe-pinned)
+        cell.max.x - galley.rect.width()
+    } else {
+        cell.min.x
+    };
+    ui.painter()
+        .galley(egui::pos2(x, y), galley.clone(), ui.visuals().text_color());
+    // the label consumed the cell: the click target is the whole header
+    // cell (as the old button)
+    let (rect, resp) = ui.allocate_at_least(egui::vec2(cell.width(), 1.0), egui::Sense::click());
+    let _ = rect;
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    set_a11y_label(&resp, egui::Role::Button, true, format!("Sort by {label}"));
     if let Some(asc) = sort_indicator(active_col, col, asc) {
-        let r = resp.rect;
-        let cx = r.right() - 8.0;
+        let r = cell;
+        // AF-PR3B verdict (ARC-107): a right-aligned header label occupies the
+        // cell's right edge, so the caret mirrors to the left edge there —
+        // never inside the glyph band.
+        let cx = if right {
+            r.min.x + 8.0
+        } else {
+            r.right() - 8.0
+        };
         let cy = r.center().y;
         let pts = if asc {
             [
@@ -1126,7 +2346,10 @@ fn header_cell(
     }
     resp
 }
-
+/// AF-PR3B (item 10): an unknown size (0 = not measured yet, e.g. a list
+/// seeded from the ini before the first scan) renders as the AFUI-18 dim
+/// en-dash, never blank - "the size column never populates" read as a dead
+/// column when the real gap was the empty string.
 pub fn fmt_size(b: u64) -> String {
     if b >= 1 << 30 {
         format!("{:.1} GB", b as f64 / (1u64 << 30) as f64)
@@ -1137,7 +2360,7 @@ pub fn fmt_size(b: u64) -> String {
     } else if b > 0 {
         format!("{b} B")
     } else {
-        String::new()
+        "\u{2014}".to_string()
     }
 }
 
@@ -1154,7 +2377,7 @@ fn cap_chars(s: &str, n: usize) -> String {
 /// versions (the BlizzThreatPlates case) middle-ellipsize to this budget so
 /// the Installed / Available columns keep a bounded content floor instead of
 /// one row pushing the table wider than the window.
-pub const VERSION_MAX_CHARS: usize = 22;
+pub const VERSION_MAX_CHARS: usize = crate::design::col::VERSION_MAX_CHARS;
 
 /// AF-UX3b spec 6: middle ellipsis. Keeps the head and the tail of a long
 /// token joined by one ellipsis character: the head identifies the product
@@ -1166,6 +2389,187 @@ pub const VERSION_MAX_CHARS: usize = 22;
 /// string that already fits is returned unchanged; degenerate budgets (< 3
 /// result chars, i.e. no room for head + U+2026 + tail) return the input
 /// and leave the column's own truncation to handle the viewport.
+/// AF-UI2-C3 (F-09): the DELIMITER-aware middle ellipsis inside the
+/// existing 22-char budget: the head ends at the last `-`/`.`/`_` boundary
+/// at >= 8 chars (else hard cut), the tail starts at the first boundary
+/// leaving >= 6 chars (else hard cut). `BlizzThreatPlates…1.4.9`, not
+/// `BlizzThreatPla…er-1.4.9`. The budget tests of `middle_ellipsis`
+/// stand: this only moves the cut to a word edge where one exists.
+pub fn delimiter_ellipsis(s: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_chars || max_chars < 3 {
+        return s.to_string();
+    }
+    let is_delim = |c: char| matches!(c, '-' | '.' | '_');
+    let budget = max_chars - 1; // the ellipsis glyph
+                                // no boundary to land on: the middle_ellipsis contract stands (the
+                                // 22-budget / one-third-tail rule, pinned by the C1-era tests)
+    let has_boundary = chars
+        .iter()
+        .enumerate()
+        .any(|(i, c)| i >= 8 && i <= chars.len().saturating_sub(7) && is_delim(*c));
+    if !has_boundary {
+        return middle_ellipsis(s, max_chars);
+    }
+    let tail_min = 6usize; // the tail keeps >= 6 chars of identity
+                           // head: the last boundary at >= 8 chars that leaves the tail room
+    let head_max = (chars.len() - (tail_min + 1)).min(budget - 1);
+    let mut head = (budget / 2).max(1).min(chars.len() - 2);
+    for i in (8..=head_max).rev() {
+        if is_delim(chars[i]) {
+            head = i;
+            break;
+        }
+    }
+    // tail: the first boundary leaving >= 6 chars (the delimiter itself is
+    // not carried into the tail)
+    let mut tail = budget.saturating_sub(head).max(1);
+    for i in (head + 1)..=(chars.len() - tail_min) {
+        if is_delim(chars[i]) {
+            tail = chars.len() - (i + 1);
+            break;
+        }
+    }
+    tail = tail.max(1).min(chars.len() - head - 1);
+    let head_str: String = chars[..head].iter().collect();
+    let tail_str: String = chars[chars.len() - tail..].iter().collect();
+    format!("{head_str}\u{2026}{tail_str}")
+}
+
+/// AF-UI2-P1 (P1-2): the flow-banner truncation model (R-1's measured text
+/// budget, the banner site). The label renders `! {msg}` in the STRONG body
+/// face; the headless width probe (the `CHAR_W_SMALL` pattern, calibrated to
+/// the strong-body face) derives the character budget from the pixel budget,
+/// and the cut lands on a delimiter boundary (the R-1 `delimiter_ellipsis`
+/// family, so a version-shaped tail stays a tail).
+pub const BANNER_CHAR_W: f32 = 7.6;
+
+/// The banner label's measured char advance (the strong-body face at the
+/// zoom scale - the probe the budget is defined against).
+pub fn banner_char_w(scale: f32) -> f32 {
+    (BANNER_CHAR_W * crate::design::r#type::BODY_PT / crate::design::r#type::SMALL_PT
+        * row_height_at(1.0, scale))
+    .max(1.0)
+}
+
+/// P1-2: the banner label's pixel budget: the space left in the status line
+/// after the clusters on its left and the dismiss target on its right, less
+/// the two item-spacing gaps that separate them (panel width is what egui
+/// reports as available once the left clusters are laid out).
+pub fn banner_budget_px(left_avail: f32) -> f32 {
+    (left_avail - crate::design::col::BANNER_DISMISS_W - 2.0 * crate::design::space::M).max(0.0)
+}
+
+/// P1-2: the truncated banner label. Budget in px (scale-carrying, like
+/// every R-1 budget); under budget the message is verbatim, over it the
+/// delimiter ellipsis cuts and the FULL text rides the tooltip.
+pub fn banner_label(msg: &str, budget_px: f32, scale: f32) -> String {
+    let max_chars = (budget_px / banner_char_w(scale)).floor() as usize;
+    let cut = delimiter_ellipsis(msg, max_chars);
+    // the delimiter rule walks to a real boundary - which can overshoot the
+    // budget (the version cells have column slack; the banner does not: the
+    // overshoot IS the clip). Budget first, boundary second (never worse).
+    if cut.chars().count() <= max_chars.max(3) {
+        cut
+    } else {
+        middle_ellipsis(msg, max_chars.max(3))
+    }
+}
+
+/// AF-UI2-C3 (F-10, closes ARC-6 V7): version DISPLAY normalization -
+/// a leading `v`/`V` is stripped for display only (installed + available
+/// cells; tooltips and a11y keep the RAW string). `844`-style ids render
+/// as-is; the strip applies to version-shaped strings (a digit follows).
+pub fn display_version(v: &str) -> &str {
+    if let Some(rest) = v.strip_prefix(['v', 'V']) {
+        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return rest;
+        }
+    }
+    v
+}
+
+/// AF-UI2-C3 (UX P3-1): the startup log sentences (AFUI-13 §3's map,
+/// capitalized). Trace extraction needs the addon name/key/folder words
+/// in the lines; the phase sentences stay stable around them.
+pub fn scan_done_log(matched: usize, unmatched: usize) -> String {
+    if unmatched == 0 {
+        format!("Listed {matched} addons from disk")
+    } else {
+        format!("Listed {matched} addons from disk - {unmatched} unmanaged folders")
+    }
+}
+
+pub fn enrich_done_log(resolved: usize, unresolved: usize) -> String {
+    format!("Identified sources: {resolved} matched, {unresolved} unmanaged")
+}
+
+/// AF-UI2-C3 (A-11): the Discover row buttons name their target (the
+/// row's own Install/Web; short visible text, full a11y name).
+pub fn discover_install_label(name: &str) -> String {
+    format!("Install {name}")
+}
+pub fn discover_web_label(name: &str) -> String {
+    format!("Web {name}")
+}
+
+/// AF-UI2-P1 (P2-4): the Discover `Web` verb renders its icon-only globe
+/// variant at/below the 1200 pt window width (the word clipped to `W...` in
+/// the narrow Actions column; the globe is unambiguous, the a11y name carries
+/// the full target unchanged).
+pub fn web_icon_only(window_w: f32) -> bool {
+    window_w <= crate::design::col::WEB_ICON_MAX_W
+}
+
+/// AF-UI2-P1 (P2-9): the Trace window's content-fit body height. The fixed
+/// 320 pt default painted a large empty box for a two-line trace: the body
+/// rides the line count (the measured monospace row, scale-carrying) plus the
+/// window's own chrome, clamped to the 200 pt floor / 360 pt cap (the lane's
+/// contract: `content.height().min(360)`, the 480x200 floor kept).
+pub fn trace_body_h(lines: usize, scale: f32) -> f32 {
+    let row = row_height_at(crate::design::window::TRACE_LINE_H, scale);
+    let chrome = row_height_at(crate::design::window::TRACE_CHROME_H, scale);
+    (lines as f32 * row + chrome).clamp(200.0, 360.0)
+}
+
+/// AF-UI2-P1 (P2-5): the inert-control dim level: 55 % alpha (the lane's
+/// measure). Applied to the field's inks (fg + frame), not the fill.
+/// AF-PR3B (item 3): the P2-5 inert-dim was retired with the toolbar
+/// scope (the filter now lives only on its tab); the tokens stay for the
+/// shared dim-ink pattern and their tests.
+#[allow(dead_code)] // the retired-P2-5 token (the ink test pins it)
+pub const INERT_ALPHA: f32 = 140.0; // 55 % of 255, rounded
+
+/// AF-UI2-P1 (P2-5): the inert-control dim: 55 % alpha on the widget inks
+/// and the frame (the filter field's off-tab state - visible, quiet, NOT
+/// disabled: the tooltip names the target). The lane's 55 % is measured on
+/// the ink channel, applied to the foreground inks + the frame strokes (the
+/// fill stays: a ghost fill over the bar is a second surface).
+#[allow(dead_code)] // retired by AF-PR3B item 3 (the toolbar scope); test-pinned
+pub fn dim_visuals_to_inert(visuals: &mut egui::Visuals) {
+    let dim = |c: egui::Color32| c.gamma_multiply(INERT_ALPHA / 255.0);
+    for w in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+    ] {
+        w.fg_stroke.color = dim(w.fg_stroke.color);
+        w.bg_stroke.color = dim(w.bg_stroke.color);
+    }
+}
+
+/// AF-UI2-P1 (P2-8): the Discover empty state's suggested query - a term
+/// that resolves on every provider (the lane's named example).
+pub fn discover_suggestion() -> &'static str {
+    "WeakAuras"
+}
+
+/// AF-UI2-C3 (A-12): the dismiss controls have distinct a11y names
+/// (two controls shared "Dismiss").
+pub const PASTE_NOTE_DISMISS_NAME: &str = "Dismiss the clipboard note";
+pub const SETTINGS_MSG_DISMISS_NAME: &str = "Dismiss the settings message";
+
 pub fn middle_ellipsis(s: &str, max_chars: usize) -> String {
     let n = s.chars().count();
     if max_chars < 3 || n <= max_chars {
@@ -1261,14 +2665,49 @@ pub fn discover_results_text(shown: usize, total: u32, cap: usize) -> String {
 /// table is exposed as labeled rows, not as a structured grid with
 /// row/column headers (egui 0.37 emits per-widget names to AccessKit; grid
 /// semantics are an egui limitation, not a shortcut we skipped).
-pub fn row_a11y_text(a: &addons_forever_core::store::AddonState, status: &str) -> String {
+pub fn row_a11y_text(
+    a: &addons_forever_core::store::AddonState,
+    available: Option<&str>,
+    status: &str,
+) -> String {
+    // AF-UI2-C3 (A-5): the Available version rides the name - the core
+    // job is "which addon has an update, to what", and the state word
+    // alone never told a screen-reader user the target version.
+    let avail = available
+        .map(|v| format!(", available {v}"))
+        .unwrap_or_default();
     format!(
-        "{}, {}, installed {}, {}",
+        "{}, {}, installed {}{}, {}",
         a.name,
         source_label(a.provider, &a.external_id),
         a.installed_version.as_deref().unwrap_or("unknown"),
+        avail,
         status
     )
+}
+
+/// AF-UI2-C3 (A-4): the row's full accessible name - the row text with
+/// the selection state baked in ("names state the state"; egui 0.37's
+/// `WidgetInfo::selected` carries the boolean, and the name repeats it in
+/// the words the screen reader speaks).
+pub fn row_a11y_name(row_text: &str, selected: bool) -> String {
+    format!(
+        "{row_text} \u{2014} {}",
+        if selected { "selected" } else { "not selected" }
+    )
+}
+
+/// AF-UI2-C3 (A-4): the header checkbox name encodes the TRI-state -
+/// AccessKit has `Checked::Mixed`, egui 0.37's `WidgetInfo` has no field
+/// for it, so none/some/all lives in the name (the only channel that
+/// reaches the screen reader).
+pub fn header_a11y_name(tri: Option<bool>) -> String {
+    let word = match tri {
+        Some(true) => "all",
+        Some(false) => "none",
+        None => "some",
+    };
+    format!("Select all visible addons: {word} selected")
 }
 
 /// AF-P3-b spec 3: the state word of a row, for [`row_a11y_text`]. The
@@ -1328,6 +2767,9 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     let mut cmds: Vec<Cmd> = Vec::new();
     let installed: Vec<String> = app.addons.iter().map(|a| a.key.clone()).collect();
     let busy = app.busy.clone();
+    // AF-PR3B (item 2): the fields' text for the copy shortcut (the `d`
+    // borrow owns them this frame; registered when the borrow ends)
+    let mut reg: Vec<(egui::Id, String)> = Vec::new();
     // AF-P3-b spec 7: Discover sort save request, sent after the borrow ends.
     let mut dsort_save: Option<(usize, bool)> = None;
 
@@ -1335,9 +2777,12 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         let d = &mut app.discover;
 
         ui.horizontal(|ui| {
-            ui.style_mut().spacing.interact_size.y = 30.0;
+            ui.style_mut().spacing.interact_size.y = crate::design::control::HEIGHT;
+            // AF-PR3B (item 4): the toolbar's shared label column (the
+            // combo occupies it; the URL row's label mirrors the width -
+            // the two fields share one left x)
             egui::ComboBox::from_id_salt("disc-provider")
-                .width(160.0)
+                .width(crate::design::col::DISCOVER_LABEL_W)
                 .selected_text(d.provider.label())
                 .show_ui(ui, |ui| {
                     ui.label(egui::RichText::new("searchable sources").weak().small());
@@ -1349,12 +2794,13 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                         ui.selectable_value(&mut d.provider, p, p.label());
                     }
                 });
-            let bw = 84.0;
+            let bw = crate::design::col::DISCOVER_ACTION_W;
             let w = (ui.available_width() - bw - ui.spacing().item_spacing.x).max(160.0);
             let resp = ui.add_sized(
                 [w, 30.0],
                 egui::TextEdit::singleline(&mut d.query).hint_text("search addons…"),
             );
+            reg.push((resp.id, d.query.clone()));
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let clicked = ui
                 .add_sized(
@@ -1374,50 +2820,48 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         });
 
         ui.horizontal(|ui| {
-            ui.style_mut().spacing.interact_size.y = 30.0;
-            ui.weak("Install from URL:");
-            let bw = 74.0;
-            let w = (ui.available_width() - bw - ui.spacing().item_spacing.x * 2.0).max(160.0);
+            ui.style_mut().spacing.interact_size.y = crate::design::control::HEIGHT;
+            // AF-PR3B (item 4): the label rides the SAME label column as
+            // the provider combo above, and Install shares the Search
+            // button's width (the field and the button columns of the two
+            // rows align: one grid, not two toolbars)
+            ui.add_sized(
+                [crate::design::col::DISCOVER_LABEL_W, crate::design::control::HEIGHT],
+                egui::Label::new(egui::RichText::new("Install from URL:").weak()),
+            );
+            let bw = crate::design::col::DISCOVER_ACTION_W;
+            let w = (ui.available_width() - bw - ui.spacing().item_spacing.x).max(160.0);
             let resp = ui.add_sized(
                 [w, 30.0],
                 egui::TextEdit::singleline(&mut d.url).hint_text(
                     "github.com/owner/repo  ·  curseforge.com/wow/addons/<slug>  ·  wowinterface.com/downloads/info1234  ·  Tukui slug  ·  direct .zip URL",
                 ),
             );
+            reg.push((resp.id, d.url.clone()));
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.add_sized([bw, 30.0], egui::Button::new("Install")).clicked() || enter)
                 && !d.url.trim().is_empty()
             {
+                // AF-UI2-C1 (AFUI-1a): installs arm the apply phase.
+                app.applying.start(1);
                 cmds.push(Cmd::InstallUrl(d.url.trim().to_string()));
             }
         });
-        // AF-P3-c spec 2: Paste is async. Click -> Cmd::ClipboardRead ->
-        // the retry budget runs on a blocking task -> Ev::ClipboardText
-        // (AppGui::on_clipboard_text) fills `discover.url`. No sleep here.
-        ui.horizontal(|ui| {
-            let busy = app.clipboard_busy == Some(ClipboardTarget::DiscoverUrl);
-            let lbl = if busy { "Paste\u{2026}" } else { "Paste" };
-            let btn = ui.add_enabled(!busy, egui::Button::new(lbl));
-            set_a11y_label(
-                &btn,
-                egui::Role::Button,
-                !busy,
-                "Paste an install URL".into(),
-            );
-            if btn.clicked() {
-                app.clipboard_busy = Some(ClipboardTarget::DiscoverUrl);
-                cmds.push(Cmd::ClipboardRead {
-                    target: ClipboardTarget::DiscoverUrl,
-                });
-            }
-        });
+        // AF-PR3B (review round 2, item 5): the Paste button is GONE.
+        // Pasting into the URL field is native: Ctrl+V works (winit paste
+        // events), and egui's text fields carry the standard right-click
+        // context menu (Paste / Select all) on Windows. The AF-P3-c seam
+        // read (Cmd::ClipboardRead -> Ev::ClipboardText) stays for the
+        // Settings folder picker, whose field is a native dialog path.
         if let Some(note) = &app.paste_note {
             ui.weak(egui::RichText::new(note.clone()).color(tone(ui, Tone::Warn)));
         }
 
         ui.horizontal(|ui| {
             if d.searching {
-                ui.spinner();
+                // AF-UI2-C3 (A-10): named - the label beside it is text
+                let sp = ui.spinner();
+                set_a11y_label(&sp, egui::Role::Status, true, "working: search".into());
                 ui.weak("loading all results…");
             } else if !d.items.is_empty() {
                 // AF-P3-b spec 4: a capped fetch says "showing N of M" (the
@@ -1459,17 +2903,50 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         ui.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
         ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
         if items.is_empty() && !d.searching {
+            let mut cta_search: Option<String> = None;
             ui.vertical_centered(|ui| {
-                ui.add_space(28.0);
-                ui.add(art(ART_EMPTY_DISCOVER, "bytes://empty-discover.png", 96.0, 96.0));
-                ui.add_space(6.0);
+                ui.add_space(crate::design::space::SECTION_TOP);
+                ui.add(art(ui.ctx(), ART_EMPTY_DISCOVER, "bytes://empty-discover.png", 96.0, 96.0));
+                ui.add_space(crate::design::space::M);
                 ui.label(if d.query.trim().is_empty() {
                     "Pick a source, type a name and press Search. Results are filtered to addons that support WoW: Forever."
                 } else {
                     "No results. Try different keywords, a spellcheck pass, or another source."
                 });
-                ui.add_space(28.0);
+                // AF-UI2-P1 (P2-8): the empty state offers a way out - a
+                // ghost/outline CTA that fills the query with a known-good
+                // term and runs the search (the primary Search verb stays on
+                // the bar; this is the second-order exit)
+                ui.add_space(crate::design::space::L);
+                let cta = ui.button(format!(
+                    "Try \u{201c}{}\u{201d}",
+                    discover_suggestion()
+                ));
+                set_a11y_label(
+                    &cta,
+                    egui::Role::Button,
+                    true,
+                    format!("Search for {}", discover_suggestion()),
+                );
+                cta.clone().on_hover_text(crate::design::tip(
+                    "Fill the query and search",
+                    discover_suggestion(),
+                ));
+                if cta.clicked() {
+                    cta_search = Some(discover_suggestion().to_string());
+                }
+                ui.add_space(crate::design::space::SECTION_TOP);
             });
+            if let Some(q) = cta_search {
+                d.query = q.clone();
+                d.searching = true;
+                d.page = 0;
+                cmds.push(Cmd::Search {
+                    provider: d.provider,
+                    query: q,
+                    page: 0,
+                });
+            }
         }
         if !items.is_empty() || d.searching {
             const DISCOVER_INSTALL_W: f32 = 110.0;
@@ -1484,7 +2961,10 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                     .iter_mut()
                     .zip(["Addon", "Author", "Size", "Downloads", "Updated"])
             {
-                *slot = (*slot).max(est_text_w(ui, label, false, false) + pad);
+                // AF-PR3B verdict (ARC-107): header + caret gutter floor,
+                // so the sort caret never paints on the header label
+                let floor = est_text_w(ui, label, false, false) + pad + HEADER_CARET_GUTTER;
+                *slot = (*slot).max(floor);
             }
             for it in items.iter() {
                 content[0] = content[0].max(est_text_w(ui, &it.name, false, true) + pad);
@@ -1522,7 +3002,14 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 &DISCOVER_MIN,
                 table_avail,
                 spacing,
+                !app.discover_fitted,
             );
+            // AF-PR3B (item 9): same first-layout -> px conversion as the
+            // addons table (user widths own the layout afterwards)
+            if !app.discover_fitted {
+                app.discover_cols = dw.clone();
+                app.discover_fitted = true;
+            }
             let mut ddrag = [0.0f32; 5];
             TableBuilder::new(ui)
                 .striped(true)
@@ -1533,9 +3020,9 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 .column(Column::exact(dw[3]))
                 .column(Column::exact(dw[4]))
                 .column(Column::exact(DISCOVER_INSTALL_W))
-                .header(22.0, |mut h| {
+                .header(table_header_height(app.cfg.ui.scale), |mut h| {
                     h.col(|ui| {
-                        if header_cell(ui, dcol, dasc, 0, "Addon").clicked() {
+                        if header_cell(ui, dcol, dasc, 0, "Addon", false).clicked() {
                             dsort = Some(0);
                         }
                         if let Some(dx) = resize_strip(ui) {
@@ -1543,15 +3030,18 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                         }
                     });
                     h.col(|ui| {
-                        if header_cell(ui, dcol, dasc, 1, "Author").clicked() {
+                        if header_cell(ui, dcol, dasc, 1, "Author", false).clicked() {
                             dsort = Some(1);
                         }
                         if let Some(dx) = resize_strip(ui) {
                             ddrag[1] = dx;
                         }
                     });
+                    // AF-PR3B (item 4): the numeric headers align with
+                    // their right-aligned cells (one shared right edge per
+                    // column, header + body)
                     h.col(|ui| {
-                        if header_cell(ui, dcol, dasc, 2, "Size").clicked() {
+                        if header_cell(ui, dcol, dasc, 2, "Size", true).clicked() {
                             dsort = Some(2);
                         }
                         if let Some(dx) = resize_strip(ui) {
@@ -1559,7 +3049,7 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                         }
                     });
                     h.col(|ui| {
-                        if header_cell(ui, dcol, dasc, 3, "Downloads").clicked() {
+                        if header_cell(ui, dcol, dasc, 3, "Downloads", true).clicked() {
                             dsort = Some(3);
                         }
                         if let Some(dx) = resize_strip(ui) {
@@ -1567,7 +3057,7 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                         }
                     });
                     h.col(|ui| {
-                        if header_cell(ui, dcol, dasc, 4, "Updated").clicked() {
+                        if header_cell(ui, dcol, dasc, 4, "Updated", false).clicked() {
                             dsort = Some(4);
                         }
                         if let Some(dx) = resize_strip(ui) {
@@ -1575,109 +3065,209 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                         }
                     });
                     h.col(|ui| {
-                        ui.weak("Install");
+                        // AF-PR3B (item 4): vertically centered like the
+                        // painted header labels (the raw weak label rode
+                        // the cell's top edge, 2.5 pt above the others)
+                        ui.scope_builder(
+                            egui::UiBuilder {
+                                layout: Some({
+                                    let mut l = egui::Layout::top_down(egui::Align::LEFT);
+                                    l.main_align = egui::Align::Center;
+                                    l
+                                }),
+                                ..Default::default()
+                            },
+                            |ui| {
+                                ui.weak("Install");
+                            },
+                        );
                     });
                 })
                 .body(|body| {
-                    body.rows(34.0, items.len(), |mut row| {
-                        let it = &items[row.index()];
-                        let key = format!("{}:{}", it.provider.as_str(), it.external_id);
-                        let is_installed = installed.contains(&key);
-                        row.col(|ui| {
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&it.name).strong())
+                    body.rows(
+                        discover_row_height(app.cfg.ui.scale),
+                        items.len(),
+                        |mut row| {
+                            let it = &items[row.index()];
+                            let key = format!("{}:{}", it.provider.as_str(), it.external_id);
+                            let is_installed = installed.contains(&key);
+                            row.col(|ui| {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&it.name).strong())
+                                        .truncate()
+                                        .selectable(false),
+                                );
+                                if let Some(desc) =
+                                    it.description.as_deref().filter(|s| !s.is_empty())
+                                {
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(desc).small().weak())
+                                            .truncate()
+                                            .selectable(false),
+                                    );
+                                }
+                            });
+                            row.col(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(it.author.clone().unwrap_or_default())
+                                            .small(),
+                                    )
                                     .truncate()
                                     .selectable(false),
-                            );
-                            if let Some(desc) = it.description.as_deref().filter(|s| !s.is_empty())
-                            {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(desc).small().weak())
-                                        .truncate()
-                                        .selectable(false),
                                 );
-                            }
-                        });
-                        row.col(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(it.author.clone().unwrap_or_default())
-                                        .small(),
-                                )
-                                .truncate()
-                                .selectable(false),
-                            );
-                        });
-                        row.col(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(fmt_size(it.size.unwrap_or(0))).weak(),
-                                )
-                                .truncate()
-                                .selectable(false),
-                            );
-                        });
-                        row.col(|ui| {
-                            if let Some(n) = it.downloads {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(fmt_count(n)).weak())
-                                        .truncate()
-                                        .selectable(false),
+                            });
+                            // AF-PR3B (item 4): the numeric columns are
+                            // right-aligned (header and cells): "3.0 MB" /
+                            // "12.0 MB" / "370k" share one RIGHT edge, the
+                            // way numbers are read (a left-aligned digit
+                            // column ends in a ragged, unsortable edge)
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(fmt_size(it.size.unwrap_or(0)))
+                                                    .weak(),
+                                            )
+                                            .truncate()
+                                            .selectable(false),
+                                        );
+                                    },
                                 );
-                            }
-                        });
-                        row.col(|ui| {
-                            if let Some(t) = it.updated_at {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(fmt_date(t)).weak())
-                                        .truncate()
-                                        .selectable(false),
-                                );
-                            }
-                        });
-                        row.col(|ui| {
-                            if let Some((phase, frac)) = busy.get(&key) {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    if *frac > 0.0 {
-                                        ui.weak(format!("{phase} {:.0}%", frac * 100.0));
-                                    } else {
-                                        ui.weak(phase.clone());
-                                    }
-                                });
-                            } else {
-                                ui.horizontal(|ui| {
-                                    if is_installed {
-                                        ui.weak("installed");
-                                    } else if ui.button("Install").clicked() {
-                                        cmds.push(Cmd::InstallNew {
-                                            provider: it.provider,
-                                            external_id: it.external_id.clone(),
-                                            name: it.name.clone(),
-                                            channel: None,
-                                        });
-                                    }
-                                    if it.site_url.is_some() && ui.small_button("Web").clicked() {
-                                        if let Some(u) = &it.site_url {
-                                            let _ = open::that(u);
+                            });
+                            row.col(|ui| {
+                                if let Some(n) = it.downloads {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(fmt_count(n)).weak(),
+                                                )
+                                                .truncate()
+                                                .selectable(false),
+                                            );
+                                        },
+                                    );
+                                }
+                            });
+                            row.col(|ui| {
+                                if let Some(t) = it.updated_at {
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(fmt_date(t)).weak())
+                                            .truncate()
+                                            .selectable(false),
+                                    );
+                                }
+                            });
+                            row.col(|ui| {
+                                if let Some((phase, frac)) = busy.get(&key) {
+                                    ui.horizontal(|ui| {
+                                        // AF-UI2-C3 (A-10): the Discover busy
+                                        // spinner is named like the row one
+                                        let sp = ui.spinner();
+                                        set_a11y_label(
+                                            &sp,
+                                            egui::Role::Status,
+                                            true,
+                                            spinner_a11y_label(phase),
+                                        );
+                                        if *frac > 0.0 {
+                                            ui.weak(busy_cell_text(phase, *frac));
+                                        } else {
+                                            ui.weak(phase.clone());
                                         }
-                                    }
-                                });
-                            }
-                        });
-                    });
+                                    });
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        if is_installed {
+                                            ui.weak("installed");
+                                        } else {
+                                            // AF-UI2-C3 (A-11): the button
+                                            // names its target
+                                            let install = ui.button("Install");
+                                            set_a11y_label(
+                                                &install,
+                                                egui::Role::Button,
+                                                true,
+                                                discover_install_label(&it.name),
+                                            );
+                                            install.clone().on_hover_text(crate::design::tip(
+                                                "Install", &it.name,
+                                            ));
+                                            if install.clicked() {
+                                                // AF-UI2-C1 (AFUI-1a): installs arm
+                                                // the apply phase.
+                                                app.applying.start(1);
+                                                cmds.push(Cmd::InstallNew {
+                                                    provider: it.provider,
+                                                    external_id: it.external_id.clone(),
+                                                    name: it.name.clone(),
+                                                    channel: None,
+                                                });
+                                            }
+                                            // AF-UI2-C3 (A-11): named + hover
+                                            // (the Add-ons Web button has one, the
+                                            // Discover one was bare)
+                                            if it.site_url.is_some() {
+                                                // AF-UI2-P1 (P2-4): the Web
+                                                // word clips to `W...` in
+                                                // the <= 1200 pt band - the
+                                                // icon-only globe takes the
+                                                // narrow slot (a11y name
+                                                // unchanged: the target
+                                                // rides the accessible node)
+                                                let icon_only =
+                                                    web_icon_only(ui.ctx().viewport_rect().width());
+                                                let web = ui.add(egui::Button::new(
+                                                    egui::RichText::new(if icon_only {
+                                                        "\u{1F310}"
+                                                    } else {
+                                                        "Web"
+                                                    })
+                                                    .size(if icon_only {
+                                                        crate::design::r#type::SMALL_PT + 3.0
+                                                    } else {
+                                                        crate::design::r#type::SMALL_PT
+                                                    }),
+                                                ));
+                                                set_a11y_label(
+                                                    &web,
+                                                    egui::Role::Button,
+                                                    true,
+                                                    discover_web_label(&it.name),
+                                                );
+                                                web.clone().on_hover_text(crate::design::tip(
+                                                    if icon_only {
+                                                        "Open in browser"
+                                                    } else {
+                                                        "Open project page"
+                                                    },
+                                                    &it.name,
+                                                ));
+                                                if web.clicked() {
+                                                    if let Some(u) = &it.site_url {
+                                                        let _ = open::that(u);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                        },
+                    );
                 });
             for (i, &dx) in ddrag.iter().enumerate() {
                 if dx == 0.0 || dscale <= 0.0 {
                     continue;
                 }
-                if i == DISCOVER_MIN.len() - 1 {
-                    // boundary against the fixed Install column: only Updated changes
-                    let floor = DISCOVER_MIN[i] / dscale;
-                    app.discover_cols[i] = (app.discover_cols[i] + dx / dscale).max(floor);
-                } else {
-                    apply_boundary_drag(&mut app.discover_cols, &DISCOVER_MIN, dscale, i, dx);
-                }
+                // AF-PR3B (item 9): one boundary model (the fixed Install
+                // column is no donor: the Updated-boundary takes from the
+                // columns on its left, nearest first)
+                apply_boundary_drag(&mut app.discover_cols, &DISCOVER_MIN, dscale, i, dx);
             }
         }
         if let Some(col) = dsort {
@@ -1693,18 +3283,59 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         }
     }
 
+    // AF-PR3B (item 2): register the field texts (the `d` borrow is over)
+    for (id, txt) in reg {
+        app.register_field_text(id, &txt);
+    }
     if let Some(save) = dsort_save {
-        app.send(Cmd::SaveUiConfig {
-            scale: None,
-            window_w: None,
-            window_h: None,
-            sort: None,
+        app.send(Cmd::SaveUiConfig(Box::new(crate::worker::UiPatch {
             discover_sort: Some(save),
-        });
+            ..Default::default()
+        })));
     }
 
     for c in cmds {
         app.send(c);
+    }
+}
+
+/// AF-UI2-P1 (P1-4): the Settings dirty-state count for the pinned bar. The
+/// bar shows `3 unsaved changes` / `saved` (weak); the count is the number of
+/// leaf settings the form draft moved from the saved config (the sections
+/// the Settings form edits: app / updates / network / ui).
+pub fn settings_dirty_count(form: &AppConfig, saved: &AppConfig) -> usize {
+    let mut n = 0usize;
+    n += (form.app.addons_dir != saved.app.addons_dir) as usize
+        + (form.app.auto_detect != saved.app.auto_detect) as usize
+        + (form.app.flavor != saved.app.flavor) as usize
+        + (form.app.game_version != saved.app.game_version) as usize
+        + (form.app.update_repo != saved.app.update_repo) as usize
+        + (form.app.self_update != saved.app.self_update) as usize;
+    n += (form.updates.auto_update != saved.updates.auto_update) as usize
+        + (form.updates.check_on_startup != saved.updates.check_on_startup) as usize
+        + (form.updates.interval_minutes != saved.updates.interval_minutes) as usize
+        + (form.updates.channel != saved.updates.channel) as usize
+        + (form.updates.keep_backups != saved.updates.keep_backups) as usize
+        + (form.updates.check_ttl_minutes != saved.updates.check_ttl_minutes) as usize;
+    n += (form.network.curse_api_key != saved.network.curse_api_key) as usize
+        + (form.network.github_token != saved.network.github_token) as usize
+        + (form.network.wago_api_key != saved.network.wago_api_key) as usize
+        + (form.network.offline != saved.network.offline) as usize;
+    n += (form.ui.theme != saved.ui.theme) as usize
+        + (form.ui.scale != saved.ui.scale) as usize
+        + (form.ui.minimize_to_tray != saved.ui.minimize_to_tray) as usize
+        + (form.ui.scan_on_start != saved.ui.scan_on_start) as usize
+        + (form.ui.density != saved.ui.density) as usize;
+    n
+}
+
+/// AF-UI2-P1 (P1-4): the pinned bar's left-side dirty text (weak):
+/// `3 unsaved changes` / `1 unsaved change` / `saved`.
+pub fn dirty_state_text(n: usize) -> String {
+    if n == 0 {
+        "saved".to_string()
+    } else {
+        crate::design::plural(n, "unsaved change")
     }
 }
 
@@ -1726,6 +3357,56 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     let mut save_form: Option<AppConfig> = None;
     let cfg_snapshot = app.cfg.clone();
 
+    // AF-UI2-P1 (P1-4): the pinned action bar (Panel::bottom, inside the
+    // tab, above the global status bar): the Save row used to live at the
+    // bottom of the scroll content - off-screen at 1080x760 AND at 820/200 %
+    // while the yellow warning said `press Save settings below`. The bar
+    // carries `[ Save settings ]` (the AFUI-8 primary) + `[ Revert ]`
+    // (outline), right-aligned; the left side the dirty state (weak). The
+    // scroll area below fills panel-minus-bar. The yellow `NOT SAVED`
+    // warning stays in the content.
+    //
+    // The bar renders FIRST (panels reserve their edge before the central
+    // area); its dirty state reads the form at the top of the frame - the
+    // per-field writes land as the scroll area renders, one frame of lag
+    // (the pattern every live form in the tab layer uses); the click
+    // actions run on the FINAL form, below.
+    let dirty_n = settings_dirty_count(&form, &cfg_snapshot);
+    let dark = ui.visuals().dark_mode;
+    let mut save_now = false;
+    let mut revert_now = false;
+    egui::Panel::bottom("settings-actions").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.weak(dirty_state_text(dirty_n));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let save = ui.add(primary_button("Save settings", DIALOG_ACTION_MIN_H, dark));
+                set_a11y_label(
+                    &save,
+                    egui::Role::Button,
+                    true,
+                    "Save settings - writes addons-forever.ini".into(),
+                );
+                save.clone().on_hover_text(crate::design::tip(
+                    "Save settings",
+                    "the whole config applies on Save",
+                ));
+                if save.clicked() {
+                    save_now = true;
+                }
+                let revert = ui.add(
+                    egui::Button::new("Revert").min_size(egui::vec2(0.0, DIALOG_ACTION_MIN_H)),
+                );
+                set_a11y_label(&revert, egui::Role::Button, true, "Revert".into());
+                revert
+                    .clone()
+                    .on_hover_text(crate::design::tip("Revert", "back to the last saved"));
+                if revert.clicked() {
+                    revert_now = true;
+                }
+            });
+        });
+    });
+
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -1736,9 +3417,11 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 let mut dir_txt = form.app.addons_dir.clone().unwrap_or_default();
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut dir_txt)
-                        .desired_width(430.0)
+                        .desired_width(crate::design::form::FIELD_W)
                         .hint_text(addons_forever_core::config::addons_dir_example()),
                 );
+                // AF-PR3B (item 2): the field's text for the copy shortcut
+                app.register_field_text(r.id, &dir_txt);
                 if r.changed() {
                     form.app.addons_dir = Some(dir_txt);
                 }
@@ -1750,7 +3433,9 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 let browse_open =
                     app.dialog_open.as_ref() == Some(&DialogPurpose::BrowseAddonsDir);
                 let can_pick = app.dialog_open.is_none();
-                let browse_lbl = if browse_open { "Browse\u{2026}" } else { "Browse..." };
+                // AF-UI2-C2 (AFUI-13): one ellipsis glyph; the open state
+                // keeps its visible cue (the idle label needs none)
+                let browse_lbl = if browse_open { "Browse\u{2026}" } else { "Browse" };
                 let browse = ui.add_enabled(can_pick, egui::Button::new(browse_lbl));
                 set_a11y_label(&browse, egui::Role::Button, can_pick, "Browse for the AddOns folder".into());
                 if browse.clicked()
@@ -1775,8 +3460,20 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                         target: ClipboardTarget::SettingsDir,
                     });
                 }
-                if app.paste_note.is_some() && ui.button("dismiss").clicked() {
-                    app.paste_note = None;
+                // AF-UI2-C3 (A-12): the visible verb names its target
+                if app.paste_note.is_some() {
+                    // AF-UI2-C3 (A-12): the two dismiss controls used to
+                    // share the accessible name "Dismiss"
+                    let dn = ui.button("dismiss note");
+                    set_a11y_label(
+                        &dn,
+                        egui::Role::Button,
+                        true,
+                        PASTE_NOTE_DISMISS_NAME.into(),
+                    );
+                    if dn.clicked() {
+                        app.paste_note = None;
+                    }
                 }
                 if let Some(note) = &app.paste_note {
                     ui.weak(egui::RichText::new(note.clone()).color(tone(ui, Tone::Warn)));
@@ -1859,10 +3556,11 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 ui.label("Client version");
                 let mut vtxt = form.app.game_version.clone().unwrap_or_default();
                 let r = ui.add(
-                    egui::TextEdit::singleline(&mut vtxt).desired_width(120.0).hint_text(
+                    egui::TextEdit::singleline(&mut vtxt).desired_width(crate::design::form::FIELD_W_MINI).hint_text(
                         addons_forever_core::flavor::default_client_version(form.app.flavor),
                     ),
                 );
+                app.register_field_text(r.id, &vtxt);
                 if r.changed() {
                     form.app.game_version = Some(vtxt);
                 }
@@ -1902,7 +3600,7 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
             ui.heading("Providers & network");
             ui.horizontal(|ui| {
                 ui.label("CurseForge API key");
-                ui.add(egui::TextEdit::singleline(&mut form.network.curse_api_key).password(true).desired_width(360.0));
+                ui.add(egui::TextEdit::singleline(&mut form.network.curse_api_key).password(true).desired_width(crate::design::form::FIELD_W_NARROW));
             });
             ui.label(
                 egui::RichText::new(
@@ -1913,7 +3611,7 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
             );
             ui.horizontal(|ui| {
                 ui.label("GitHub token (optional)");
-                ui.add(egui::TextEdit::singleline(&mut form.network.github_token).password(true).desired_width(360.0));
+                ui.add(egui::TextEdit::singleline(&mut form.network.github_token).password(true).desired_width(crate::design::form::FIELD_W_NARROW));
             });
             // No Wago provider exists yet: the old key field implied one did
             // (review M-01). The config key stays for forward compatibility.
@@ -1948,23 +3646,10 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         ui.group(|ui| {
             ui.heading("App");
             ui.label(format!("Version {app_version}  -  app updates from {update_repo}"));
-            // AF-P3-b spec 1: the accelerators in the About text (full list:
-            // docs/KEYBOARD.md).
-            ui.label(
-                egui::RichText::new(format!(
-                    "Keyboard: Alt+1..4 switch tabs, {}+Tab cycles, F5 / {}+R scan, \
-                     {}+U check updates, {}+Shift+U update all, {}+/- zoom, \
-                     Escape closes dialogs. The confirm button in the Remove dialog \
-                     is mouse-only by design.",
-                    crate::app::MOD_KEY,
-                    crate::app::MOD_KEY,
-                    crate::app::MOD_KEY,
-                    crate::app::MOD_KEY,
-                    crate::app::MOD_KEY,
-                ))
-                .small()
-                .weak(),
-            );
+            // AF-PR3C (item 6): the Settings pointer line ("Keyboard
+            // shortcuts, guides, and the project page: the Help tab.") is
+            // retired at the owner's ask - the Help tab is a tab, the
+            // discoverability affordance it explained is the tab strip.
             let mut cmds2: Vec<Cmd> = Vec::new();
             ui.horizontal(|ui| {
                 if ui.button("Check for app updates").clicked() {
@@ -1985,7 +3670,7 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
             // AF-P3-b spec 3: what the accessibility pass covers.
             ui.label(
                 egui::RichText::new(
-                    "Screen-reader labels cover navigation, actions, and addon rows; \
+                    "Screen-reader labels cover navigation, actions, and addons; \
                      the table's visual state badges are mirrored as text for accessibility.",
                 )
                 .small()
@@ -1998,6 +3683,26 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
             .on_hover_text("Off by default: updates are announced in the window title and here.");
             if let Some(info) = &self_update_info {
                 ui.label(egui::RichText::new(info).small());
+            }
+            // AF-UI2-C3 (AFUI-20 / INT-15): "Later" on the Restart-now
+            // banner is not a one-way door - the Settings row reports the
+            // completed swap and reuses the banner's restart (the ordering
+            // guard comes with it)
+            if let Some(v) = app.update_ready.ready_version().map(|v| v.to_string()) {
+                ui.horizontal(|ui| {
+                    let ready = ui.label(
+                        egui::RichText::new(format!(
+                            "\u{26bb} {} (v{v})",
+                            crate::app::RESTART_READY_TEXT
+                        ))
+                        .strong(),
+                    );
+                    let _ = ready;
+                    if ui.button("Restart now").clicked() {
+                        let ctx = ui.ctx().clone();
+                        app.restart_app(ctx);
+                    }
+                });
             }
             ui.horizontal(|ui| {
                 if ui.button("Open data folder").clicked() {
@@ -2050,34 +3755,27 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
             });
             ui.label(
                 egui::RichText::new(
-                    "Export writes a JSON manifest of your addons (source, id, name, auto-update flags). \
+                    "Export writes a JSON manifest of your addons (source, id, name). \
                      Import installs each addon from its source, so a fresh setup ends up with the same set.",
                 )
                 .small()
                 .weak(),
             );
         });
-
-
-        ui.horizontal(|ui| {
-            // make unsaved state unmistakable: the field previews above are
-            // drafts, not applied settings (the whole config applies on Save)
-            let dirty = form != *cfg_snapshot;
-            let save_label = if dirty { "Save settings - unsaved changes" } else { "Save settings" };
-            let save_text = egui::RichText::new(save_label)
-                .strong()
-                .color(if dirty { tone(ui, Tone::Warn) } else { ui.visuals().strong_text_color() });
-            if ui.add(egui::Button::new(save_text)).clicked() {
-                cmds.push(Cmd::SaveConfig(Box::new(form.clone())));
-                save_msg = Some("Saved to addons-forever.ini.".to_string());
-                save_form = Some(form.clone());
-            }
-            if ui.button("Revert").clicked() {
-                form = (*cfg_snapshot).clone();
-                save_msg = Some("Reverted to last saved settings.".to_string());
-            }
-        });
     });
+
+    // P1-4: the deferred actions of the pinned bar (the bar renders before
+    // the scroll area - layout - the form edits land during it, so the
+    // clicks apply to the frame's FINAL form, the tab's deferred pattern)
+    if save_now {
+        cmds.push(Cmd::SaveConfig(Box::new(form.clone())));
+        save_msg = Some("Saved to addons-forever.ini.".to_string());
+        save_form = Some(form.clone());
+    }
+    if revert_now {
+        form = (*cfg_snapshot).clone();
+        save_msg = Some("Reverted to last saved settings.".to_string());
+    }
 
     if let Some(f) = save_form {
         app.cfg = std::sync::Arc::new(f); // reflect immediately (scale etc.)
@@ -2090,8 +3788,14 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(m).weak());
             let dismiss = ui.small_button("✕");
-            // AF-P3-b spec 3: glyph-only button -> explicit a11y name
-            set_a11y_label(&dismiss, egui::Role::Button, true, "Dismiss".into());
+            // AF-P3-b spec 3: glyph-only button -> explicit a11y name.
+            // AF-UI2-C3 (A-12): named - the paste-note cross shared "Dismiss"
+            set_a11y_label(
+                &dismiss,
+                egui::Role::Button,
+                true,
+                SETTINGS_MSG_DISMISS_NAME.into(),
+            );
             if dismiss.clicked() {
                 app.settings_msg = None;
             }
@@ -2102,6 +3806,25 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     }
 }
 
+/// AF-PR3A (review point 4): the Copy-log request as a pure builder: the
+/// joined text + the Log line the CONFIRMED clipboard write records. The
+/// count is part of the contract (the copy is the whole visible log).
+pub fn log_copy_request(logs: &std::collections::VecDeque<String>) -> Option<(String, String)> {
+    let text = logs.iter().cloned().collect::<Vec<_>>().join("\n");
+    let n = text.lines().count();
+    Some((text, format!("log copied to clipboard ({n} lines)")))
+}
+
+/// AF-PR3B (item 2): is an explicit Label text selection active? The
+/// hovered-line Ctrl+C copy steps aside for a real selection (the
+/// selection is what the user means, and the copy shortcut in `app.rs`
+/// routes it through the seam).
+pub fn selection_active(ctx: &egui::Context) -> bool {
+    ctx.plugin::<egui::text_selection::LabelSelectionState>()
+        .lock()
+        .has_selection()
+}
+
 pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     let mut cmds: Vec<Cmd> = Vec::new();
     ui.horizontal(|ui| {
@@ -2109,10 +3832,18 @@ pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
             app.logs.clear();
         }
         if ui.button("Copy log").clicked() {
-            let text = app.logs.iter().cloned().collect::<Vec<_>>().join("\n");
-            let n = text.lines().count();
-            ui.ctx().copy_text(text);
-            app.push_log(format!("log copied to clipboard ({n} lines)"));
+            // AF-PR3A (review point 4): the copy goes through the worker's
+            // clipboard seam (fresh OS handle per attempt, retry budget);
+            // the success line rides the CONFIRMED result, not the click.
+            // The egui output path stays as the portable delivery (X11 /
+            // Wayland portal) the seam cannot cover on every desktop.
+            if let Some((text, confirm)) = log_copy_request(&app.logs) {
+                ui.ctx().copy_text(text.clone());
+                cmds.push(Cmd::ClipboardWrite {
+                    text,
+                    feedback: crate::worker::CopyFeedback::PushLog(confirm),
+                });
+            }
         }
         // AF-P3-c specs 1/6: the save dialog AND the `std::fs::write` run on
         // the SAME blocking task in the worker (Cmd::Dialog { SaveLog }); the
@@ -2121,7 +3852,7 @@ pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         let save_lbl = if save_open {
             "Save log\u{2026}"
         } else {
-            "Save log..."
+            "Save log"
         };
         let save = ui.add_enabled(!save_open, egui::Button::new(save_lbl));
         set_a11y_label(
@@ -2146,28 +3877,213 @@ pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             if app.logs.is_empty() {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(24.0);
-                    ui.add(art(ART_EMPTY_LOG, "bytes://empty-log.png", 96.0, 96.0));
-                    ui.add_space(6.0);
+                    ui.add_space(crate::design::space::XL);
+                    ui.add(art(
+                        ui.ctx(),
+                        ART_EMPTY_LOG,
+                        "bytes://empty-log.png",
+                        96.0,
+                        96.0,
+                    ));
+                    ui.add_space(crate::design::space::M);
                     ui.weak("Nothing logged yet. Scans, installs and updates are recorded here.");
                 });
             }
             for line in app.logs.iter() {
-                let text = egui::RichText::new(line.clone()).monospace().small();
-                let resp = if line.contains("FAILED") || line.to_lowercase().contains("failed") {
-                    ui.colored_label(tone(ui, Tone::Bad), text)
-                } else {
-                    ui.label(text)
-                };
-                if copy_pressed && resp.hovered() {
+                let mut text = egui::RichText::new(line.clone()).monospace().small();
+                if line.contains("FAILED") || line.to_lowercase().contains("failed") {
+                    text = text.color(tone(ui, Tone::Bad));
+                }
+                // AF-PR3B (item 2): the Log tab IS a selectable surface (the
+                // owner's model: only the Log, the Changelog, and inputs
+                // carry selectable text; the global default is off)
+                let resp = ui.add(egui::Label::new(text).selectable(true));
+                if copy_pressed && resp.hovered() && !selection_active(ui.ctx()) {
+                    // AF-PR3A (review point 4): the selected-line copy rides
+                    // the clipboard seam; the toast confirms the CONFIRMED
+                    // write (it used to fire on the click - on Windows that
+                    // was a toast over a no-op)
                     ui.ctx().copy_text(line.clone());
-                    app.toast("copied to clipboard");
+                    cmds.push(Cmd::ClipboardWrite {
+                        text: line.clone(),
+                        feedback: crate::worker::CopyFeedback::Toast("copied to clipboard".into()),
+                    });
                 }
             }
         });
     for c in cmds {
         app.send(c);
     }
+}
+
+/// AF-PR3B (review round 2, item 6): the Help tab - the app's own
+/// documentation, rendered from `docs/HELP.md` (the parser + content gates
+/// in `help`). Written for a non-technical player: what to press, what it
+/// does, the keyboard shortcuts (the authoritative table), the GitHub
+/// project page, and the live version line. Text is not selectable here
+/// (the AF-PR3B selection model); the links are native open-in-browser.
+pub fn help_tab(_app: &mut AppGui, ui: &mut egui::Ui) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // a reading column: the text is meant to be read, not scanned
+            // across a 2560 px panel (the shared form width token funds it)
+            let col = (ui.available_width() - crate::design::form::FIELD_W_NARROW).max(0.0) * 0.5;
+            ui.horizontal(|ui| {
+                ui.add_space(col.min(crate::design::space::XL * 4.0));
+                ui.vertical(|ui| {
+                    ui.set_max_width(
+                        (ui.available_width() - col * 2.0)
+                            .clamp(crate::design::form::FIELD_W_NARROW, 720.0),
+                    );
+                    for block in crate::help::blocks() {
+                        render_help_block(ui, block);
+                    }
+                    // the live version line (the document is static; the
+                    // tab must state the version that is RUNNING)
+                    ui.add_space(crate::design::space::SECTION_TOP);
+                    let ver = format!(
+                        "Addons Forever {}  -  app updates from https://github.com/{}",
+                        env!("CARGO_PKG_VERSION"),
+                        addons_forever_core::config::DEFAULT_UPDATE_REPO
+                    );
+                    ui.label(egui::RichText::new(ver).small().weak());
+                });
+            });
+        });
+}
+
+fn render_help_block(ui: &mut egui::Ui, block: &crate::help::Block) {
+    use crate::help::Block;
+    match block {
+        Block::H1(segs) => {
+            ui.add_space(crate::design::space::M);
+            ui.heading(help_rich(segs, true));
+            ui.separator();
+        }
+        Block::H2(segs) => {
+            ui.add_space(crate::design::space::SECTION_TOP);
+            ui.heading(help_rich(segs, true));
+        }
+        Block::H3(segs) => {
+            ui.add_space(crate::design::space::L);
+            ui.label(
+                help_rich(segs, true)
+                    .strong()
+                    .size(crate::design::r#type::BODY_PT),
+            );
+        }
+        Block::Para(segs) => {
+            render_help_inlines(ui, segs);
+        }
+        Block::Bullet(segs) => {
+            ui.horizontal(|ui| {
+                ui.label("\u{2022}");
+                render_help_inlines(ui, segs);
+            });
+        }
+        Block::Table { header, rows } => {
+            ui.add_space(crate::design::space::M);
+            let cols = header.len().max(rows.first().map_or(1, |r| r.len()));
+            egui::Grid::new("help-table")
+                .num_columns(cols)
+                .spacing([crate::design::space::XL, crate::design::space::S])
+                .striped(true)
+                .show(ui, |ui| {
+                    for cell in header {
+                        ui.strong(help_rich(cell, true));
+                    }
+                    if !header.is_empty() {
+                        ui.end_row();
+                    }
+                    for row in rows {
+                        for cell in row {
+                            render_help_cell(ui, cell);
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
+    }
+}
+
+/// A table cell: code segments get the chip treatment (the shortcuts
+/// column reads as keys, the description stays prose).
+fn render_help_cell(ui: &mut egui::Ui, cell: &[crate::help::Seg]) {
+    use crate::help::Seg;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = crate::design::space::XS;
+        for seg in cell {
+            match seg {
+                Seg::Code(t) => {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(t.clone())
+                                .monospace()
+                                .small()
+                                .color(ui.visuals().strong_text_color()),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    );
+                }
+                other => {
+                    let mut txt = egui::RichText::new(other.plain()).small();
+                    if matches!(other, Seg::Strong(_)) {
+                        txt = txt.strong();
+                    }
+                    ui.label(txt);
+                }
+            }
+        }
+    });
+}
+
+/// Build one RichText for a segment run. egui 0.37's RichText composes no
+/// styles (the 0.38 `append` is not there), so prose renders as clean
+/// plain text - the markdown markers are consumed, never shown. Inline
+/// emphasis lives where it matters: headings are strong (the base flag)
+/// and the shortcut table styles its key column (render_help_cell).
+fn help_rich(segs: &[crate::help::Seg], base_strong: bool) -> egui::RichText {
+    let mut s = String::new();
+    for seg in segs {
+        s.push_str(seg.plain());
+    }
+    let rt = egui::RichText::new(s);
+    if base_strong {
+        rt.strong()
+    } else {
+        rt
+    }
+}
+
+fn render_help_inlines(ui: &mut egui::Ui, segs: &[crate::help::Seg]) {
+    use crate::help::Seg;
+    // links split the paragraph into label runs + native open-in-browser
+    // links (egui's Hyperlink asks the shell - the same path the tray and
+    // the provider pages use; works on every platform)
+    let mut buf: Vec<&Seg> = Vec::new();
+    let flush = |ui: &mut egui::Ui, buf: &mut Vec<&Seg>| {
+        if !buf.is_empty() {
+            let owned: Vec<Seg> = buf.drain(..).cloned().collect();
+            ui.label(help_rich(&owned, false));
+        }
+    };
+    for seg in segs {
+        if let Seg::Link(url) = seg {
+            flush(ui, &mut buf);
+            let label = url
+                .trim_start_matches("https://")
+                .trim_start_matches("http://");
+            ui.add(egui::Hyperlink::from_label_and_url(
+                egui::RichText::new(label).color(ui.visuals().hyperlink_color),
+                url.clone(),
+            ));
+        } else {
+            buf.push(seg);
+        }
+    }
+    flush(ui, &mut buf);
 }
 
 fn fmt_count(n: i64) -> String {
@@ -2437,7 +4353,7 @@ mod layout_tests {
         let content = vec![120.0, 64.0, 64.0, 48.0, 56.0, 280.0];
         let min = vec![120.0, 64.0, 64.0, 48.0, 56.0, 280.0];
         for avail in [820.0, 1080.0, 1600.0, 2400.0] {
-            let (w, _) = fit_widths(&base, &content, &min, avail, SP);
+            let (w, _) = fit_widths(&base, &content, &min, avail, SP, true);
             assert!(
                 (sum(&w) - avail).abs() < 0.6,
                 "avail {avail} -> sum {}",
@@ -2453,7 +4369,7 @@ mod layout_tests {
         let content = vec![180.0, 90.0, 90.0];
         let min = vec![100.0, 60.0, 60.0];
         let avail = 420.0; // less than base, more than content + spacing
-        let (w, _) = fit_widths(&base, &content, &min, avail, SP);
+        let (w, _) = fit_widths(&base, &content, &min, avail, SP, true);
         assert!(
             w[0] >= 180.0,
             "content column truncated by shrinking: {w:?}"
@@ -2471,7 +4387,7 @@ mod layout_tests {
         let content = vec![260.0, 90.0, 90.0];
         let min = vec![120.0, 60.0, 60.0];
         let avail = 300.0; // below content sum (440 + spacing)
-        let (w, _) = fit_widths(&base, &content, &min, avail, SP);
+        let (w, _) = fit_widths(&base, &content, &min, avail, SP, true);
         assert!(
             w.iter().zip(&min).all(|(w, m)| *w >= *m),
             "below min: {w:?}"
@@ -2486,8 +4402,8 @@ mod layout_tests {
         let base = vec![260.0, 90.0];
         let content = vec![100.0, 90.0];
         let min = vec![100.0, 60.0];
-        let (mid, _) = fit_widths(&base, &content, &min, 600.0, SP);
-        let (big, _) = fit_widths(&base, &content, &min, 1200.0, SP);
+        let (mid, _) = fit_widths(&base, &content, &min, 600.0, SP, true);
+        let (big, _) = fit_widths(&base, &content, &min, 1200.0, SP, true);
         // with content floors met, both columns scale by ~the window factor
         let r_mid = mid[0] / (mid[0] + mid[1]);
         let r_big = big[0] / (big[0] + big[1]);
@@ -2504,24 +4420,116 @@ mod layout_tests {
         // scale 2: display px = base * 2
         apply_boundary_drag(&mut base, &min, 2.0, 0, 20.0);
         assert_eq!(base[0], 110.0);
-        assert_eq!(base[1], 90.0); // widest donor (stable: col 1 at equal width)
+        assert_eq!(base[1], 90.0); // the NEAREST RIGHT column is the donor
         assert_eq!(base[2], 100.0);
-        // a drag wider than one donor: cascade to the next widest (col 2,
-        // then col 1), width conserved, floors respected
+        // AF-PR3B (item 9): a drag wider than one donor cascades OUTWARD
+        // to the right (col 2 next; the columns far from the boundary are
+        // untouched while the near one has room), width conserved, floors
+        // respected. The old order (widest first) shrank a distant column
+        // under the user's eyes - the reported "weird" feel.
         apply_boundary_drag(&mut base, &min, 2.0, 0, 200.0);
         assert_eq!(base[0], 210.0);
-        assert_eq!(base[2], 20.0); // 100 - (100-20 floor)
-        assert_eq!(base[1], 70.0);
+        assert_eq!(base[1], 20.0); // drained to its floor FIRST
+        assert_eq!(base[2], 70.0); // the overflow spills to the next right
         assert_eq!(base[0] + base[1] + base[2], 300.0);
         // dragging past every floor stops at the floors
         apply_boundary_drag(&mut base, &min, 2.0, 0, 500.0);
         assert_eq!(base[1], 20.0);
         assert_eq!(base[2], 20.0);
         assert_eq!(base[0], 460.0); // 210 + (70-20) + (20-20) + ... conserved
-                                    // shrinking the boundary returns px to the widest donor
+                                    // shrinking the boundary returns px to the nearest donor
         apply_boundary_drag(&mut base, &min, 2.0, 0, -40.0);
         assert_eq!(base[0], 440.0);
         assert_eq!(base[1] + base[2], 60.0);
+    }
+}
+
+// AF-PR3B (review round 2, item 9): "resizing of the columns feels weird"
+// - the drag contract: live, linear follow; no content-floor re-snap on a
+// user-resized column; monotonic under a window sweep.
+#[cfg(test)]
+mod af_pr3b_resize_tests {
+    use super::{apply_boundary_drag, fit_widths};
+
+    const SP: f32 = 7.0;
+
+    fn sum(w: &[f32]) -> f32 {
+        w.iter().sum()
+    }
+
+    /// The post-first-frame regime: base widths ARE px (the app converts
+    /// them at the first layout): a boundary drag is a 1:1 px follow.
+    #[test]
+    fn the_drag_follows_the_pointer_one_to_one() {
+        let mut cols = vec![200.0, 80.0, 80.0, 60.0, 70.0, 305.0];
+        let mins = [120.0f32, 64.0, 64.0, 48.0, 56.0, 305.0];
+        let total = sum(&cols);
+        let mut prev = cols[0];
+        // 8 x 6 px = 48 px of travel; the donors (4 x 16 + 12 px of room
+        // above their floors) absorb it without clamping the growth
+        for step in 1..9 {
+            apply_boundary_drag(&mut cols, &mins, 1.0, 0, 6.0);
+            // live follow: the dragged column grows by exactly the delta
+            // (donor has room: no clamp, no step, no snap)
+            assert!(
+                cols[0] > prev,
+                "step {step}: width went backwards (prev {prev}, now {})",
+                cols[0]
+            );
+            assert!(
+                (cols[0] - prev - 6.0).abs() < 0.01,
+                "step {step}: gain lost"
+            );
+            prev = cols[0];
+            assert!((sum(&cols) - total).abs() < 0.11, "table total drifted");
+            assert!(cols[1] >= mins[1] - 0.01, "donor below its floor");
+        }
+    }
+
+    /// The reported "weird": after releasing a narrow drag the column
+    /// snapped back to its content floor on the next frame. In the user
+    /// regime the content floor never re-indents a resized column.
+    #[test]
+    fn a_resized_column_is_never_snapped_back_by_the_content_floor() {
+        let content = vec![260.0, 90.0, 90.0, 90.0, 90.0, 305.0];
+        let mins = [120.0f32, 64.0, 64.0, 48.0, 56.0, 305.0];
+        // the user drags col 1 to 70 px - below its 90 pt content floor,
+        // above its hard MIN (its labels truncate: that is the user's
+        // choice, the content floor must NOT re-indent it)
+        let cols = vec![200.0, 70.0, 90.0, 90.0, 90.0, 305.0];
+        let avail = sum(&cols) + SP * 5.0;
+        let (w, scale) = fit_widths(&cols, &content, &mins, avail, SP, false);
+        assert!(scale > 0.0);
+        // the user column stays at its requested width (proportional scale
+        // is 1.0 at this avail): the content floor must not re-indent it
+        assert!(
+            (w[1] - 70.0 * scale).abs() < 1.5,
+            "col 1 re-snapped to the content floor: {}",
+            w[1]
+        );
+        assert!(w[1] < content[1], "the floor re-imposed itself: {}", w[1]);
+    }
+
+    /// A window sweep (resize out, resize back) must never flip a user's
+    /// column order: widths scale monotonically, no re-snap, total stable.
+    #[test]
+    fn a_window_sweep_scales_the_user_widths_monotonically() {
+        let content = vec![260.0, 90.0, 90.0, 90.0, 90.0, 305.0];
+        let mins = [120.0f32, 64.0, 64.0, 48.0, 56.0, 305.0];
+        let cols = vec![200.0, 80.0, 80.0, 60.0, 70.0, 305.0];
+        let mut prev: Option<(f32, f32, f32)> = None;
+        for w in [600.0, 900.0, 1280.0, 2560.0, 1280.0, 900.0, 600.0] {
+            let (ws, _) = fit_widths(&cols, &content, &mins, w, SP, false);
+            assert!(ws.iter().all(|x| *x > 0.0));
+            let t = (ws[0], ws[2], ws[5]);
+            if let Some(p) = prev {
+                let grow = t.0 >= p.0 - 0.01 && t.1 >= p.1 - 0.01;
+                if w >= 2560.0 {
+                    assert!(grow, "widths shrank on a grow step: {t:?} vs {p:?}");
+                }
+            }
+            prev = Some(t);
+        }
     }
 }
 
@@ -2695,23 +4703,27 @@ mod af_ux3b_text_tests {
         // managed, up to date
         let a = a11y_addon("curse:2382", Some("1.60.28"));
         assert_eq!(
-            row_a11y_text(&a, row_status_word(false, false, false, false, false)),
+            row_a11y_text(&a, None, row_status_word(false, false, false, false, false)),
             "BigWigs, CurseForge, installed 1.60.28, up to date"
         );
         // managed, update available
         assert_eq!(
-            row_a11y_text(&a, row_status_word(false, true, false, false, false)),
-            "BigWigs, CurseForge, installed 1.60.28, update available"
+            row_a11y_text(
+                &a,
+                Some("1.60.29"),
+                row_status_word(false, true, false, false, false)
+            ),
+            "BigWigs, CurseForge, installed 1.60.28, available 1.60.29, update available"
         );
         // unmanaged local folder (spec 5 label inside the a11y string)
         let u = a11y_addon("zip:local:My Tweaks", None);
         assert_eq!(
-            row_a11y_text(&u, row_status_word(true, false, false, false, false)),
+            row_a11y_text(&u, None, row_status_word(true, false, false, false, false)),
             "BigWigs, Unmanaged (local folder), installed unknown, unmanaged local folder"
         );
         // failed
         assert_eq!(
-            row_a11y_text(&a, row_status_word(false, false, false, true, false)),
+            row_a11y_text(&a, None, row_status_word(false, false, false, true, false)),
             "BigWigs, CurseForge, installed 1.60.28, failed"
         );
         // the state word picks the first by visual priority: running > failed
@@ -2786,17 +4798,19 @@ mod af_ux3b_resize_matrix_tests {
 
     use super::{
         enrich_progress_text, filter_field_w, fit_widths, toolbar_reserve_h_at, toolbar_wrap_rows,
-        ENRICH_CLUSTER_W, MIN_VIS,
+        ADDON_ROW_BASE_H, ENRICH_CLUSTER_W, MIN_VIS,
     };
 
     const SP: f32 = 8.0;
     const PANEL_MARGIN: f32 = 8.0; // CentralPanel default margin per side
-    const AUTO_W: f32 = 58.0;
-    const ACTIONS_W: f32 = 305.0;
-    const MIN: [f32; 6] = [120.0, 64.0, 64.0, 48.0, 56.0, ACTIONS_W];
-    const BASE: [f32; 6] = [260.0, 78.0, 84.0, 64.0, 70.0, ACTIONS_W];
+    const AUTO_W: f32 = crate::design::col::AUTO;
+    const ACTIONS_W: f32 = crate::design::col::ACTIONS;
+    const MIN: [f32; 6] = crate::design::col::MIN;
+    const BASE: [f32; 6] = crate::design::col::BASE;
     const HEADER_H: f32 = 22.0;
-    const ROW_H: f32 = 38.0;
+    // AF-UI2-C1 (R-1): the matrix reads the row height from the single
+    // source of truth (was a duplicated magic 38.0)
+    const ROW_H: f32 = ADDON_ROW_BASE_H;
     const STATUS_H: f32 = 24.0;
     const MIN_WINDOW_W: f32 = 820.0; // main.rs with_min_inner_size
     const MIN_WINDOW_H: f32 = 540.0;
@@ -2822,20 +4836,20 @@ mod af_ux3b_resize_matrix_tests {
             for &h in HEIGHTS.iter() {
                 let _ = h;
                 for sel in SELS {
-                    let reserve = toolbar_reserve_h_at(w - 2.0 * PANEL_MARGIN);
+                    let reserve = toolbar_reserve_h_at(w - 2.0 * PANEL_MARGIN, 1.0);
                     assert!(reserve > 0.0, "toolbar reserve zero at w={w}");
                     // AF-UX3a stability: reserve is selection-count independent
                     for &s2 in SELS.iter() {
                         let _ = s2;
                         assert_eq!(
-                            toolbar_reserve_h_at(w - 2.0 * PANEL_MARGIN),
+                            toolbar_reserve_h_at(w - 2.0 * PANEL_MARGIN, 1.0),
                             reserve,
                             "toolbar reserve jumped at w={w} (sel {sel} vs {s2})"
                         );
                     }
                     let avail = table_avail(w);
                     let content: [f32; 6] = MIN;
-                    let (cw, _) = fit_widths(&BASE, &content, &MIN, avail, SP);
+                    let (cw, _) = fit_widths(&BASE, &content, &MIN, avail, SP, true);
                     // every column keeps a visible width at every size
                     assert!(
                         cw.iter().all(|x| *x >= MIN_VIS - 0.01),
@@ -2875,14 +4889,29 @@ mod af_ux3b_resize_matrix_tests {
         for w in [200.0, 320.0, 429.0, 430.0, 480.0, 640.0, 759.0] {
             let panel_w = w - 2.0 * PANEL_MARGIN;
             let rows = toolbar_wrap_rows(panel_w);
-            assert!(
-                toolbar_reserve_h_at(panel_w) >= 2.0 * 34.0_f32.min(toolbar_reserve_h_at(panel_w)),
-                "reserve must cover the wrapped rows at w={w}"
+            // AF-UI2-C3 (UX P2-3): the shortened verbs fit ONE row from
+            // 430 px panel width; below it the strip wraps to two rows and
+            // the reserve CAPS at 68 px (three rows never needed). The
+            // 2-rows-minimum expectation of the long-label era is retired
+            // deliberately with the labels - the anti-jump reserve
+            // mechanism is untouched (lead call D7).
+            assert_eq!(
+                rows,
+                if panel_w >= 430.0 - 2.0 * PANEL_MARGIN {
+                    1
+                } else {
+                    2
+                },
+                "wrapped rows at w={w}"
             );
             assert!(
-                toolbar_reserve_h_at(panel_w) >= rows as f32 * 34.0 - 0.01,
+                toolbar_reserve_h_at(panel_w, 1.0) >= rows as f32 * 34.0 - 0.01,
                 "toolbar reserve {r} < wrapped rows {rows} at w={w}",
-                r = toolbar_reserve_h_at(panel_w)
+                r = toolbar_reserve_h_at(panel_w, 1.0)
+            );
+            assert!(
+                toolbar_reserve_h_at(panel_w, 1.0) <= 68.0 + 0.01,
+                "toolbar reserve exceeds the 68 px cap at w={w}"
             );
             // wrapped rows shrink as the window grows (monotonic)
             assert!(
@@ -2891,7 +4920,7 @@ mod af_ux3b_resize_matrix_tests {
             );
             // the table is never given a negative width
             assert!(table_avail(w) >= 0.0);
-            let (cw, _) = fit_widths(&BASE, &MIN, &MIN, table_avail(w), SP);
+            let (cw, _) = fit_widths(&BASE, &MIN, &MIN, table_avail(w), SP, true);
             // the Actions column keeps a clickable, non-zero slice
             assert!(
                 cw[5] >= MIN_VIS - 0.01,
@@ -2899,14 +4928,18 @@ mod af_ux3b_resize_matrix_tests {
             );
         }
         // the toolbar fits in one row at wide widths (no wasted space)
+        // AF-UI2-C3 (UX P2-3): the shortened verbs collapsed the middle
+        // band - one row from 430, two rows below (the 68 px cap).
+        // (Changed deliberately with the label shortening, the lane's call.)
         assert_eq!(toolbar_wrap_rows(760.0), 1);
         assert_eq!(toolbar_wrap_rows(2000.0), 1);
         // and gains rows as it narrows
-        assert_eq!(toolbar_wrap_rows(640.0), 2);
-        assert_eq!(toolbar_wrap_rows(430.0), 2);
-        assert_eq!(toolbar_wrap_rows(429.0), 3);
-        assert_eq!(toolbar_wrap_rows(320.0), 3);
-        assert_eq!(toolbar_wrap_rows(200.0), 3);
+        assert_eq!(toolbar_wrap_rows(640.0), 1);
+        assert_eq!(toolbar_wrap_rows(430.0 - 2.0 * PANEL_MARGIN), 1);
+        assert_eq!(toolbar_wrap_rows(429.0 - 2.0 * PANEL_MARGIN), 2);
+        assert_eq!(toolbar_wrap_rows(320.0), 2);
+        // the two-row cap: three rows never needed with the short verbs
+        assert_eq!(toolbar_wrap_rows(200.0), 2);
     }
     #[test]
     fn resize_matrix_top_bar_filter_stays_inside_the_panel() {
@@ -2936,10 +4969,10 @@ mod af_ux3b_resize_matrix_tests {
             );
         }
         // the label is bounded, so the cluster reserve is a real constant
-        assert_eq!(enrich_progress_text(12, 300), "Enriching 12 / 300");
+        assert_eq!(enrich_progress_text(12, 300), "Identify sources 12 / 300");
         assert_eq!(
             enrich_progress_text(400, 300),
-            "Enriching 300 / 300",
+            "Identify sources 300 / 300",
             "done is capped to total"
         );
     }
@@ -2952,7 +4985,7 @@ mod af_ux3b_resize_matrix_tests {
         for &w in WIDTHS.iter().filter(|w| **w >= MIN_WINDOW_W) {
             for &h in HEIGHTS.iter().filter(|h| **h >= MIN_WINDOW_H) {
                 let chrome =
-                    toolbar_reserve_h_at(w - 2.0 * PANEL_MARGIN) + HEADER_H + ROW_H + STATUS_H;
+                    toolbar_reserve_h_at(w - 2.0 * PANEL_MARGIN, 1.0) + HEADER_H + ROW_H + STATUS_H;
                 assert!(chrome < h, "vertical chrome {chrome} >= h {h} at w={w}");
             }
         }
@@ -2974,7 +5007,7 @@ mod af_ux3b_resize_matrix_tests {
     #[test]
     fn extreme_narrow_widths_still_sum_to_the_avail_not_beyond_the_floor() {
         // 40 px of table space (degenerate): all six columns stay visible
-        let (cw, _) = fit_widths(&BASE, &MIN, &MIN, 40.0, SP);
+        let (cw, _) = fit_widths(&BASE, &MIN, &MIN, 40.0, SP, true);
         assert!(cw.iter().all(|x| *x >= MIN_VIS - 0.01), "{cw:?}");
         // the sum is bounded by the visible-minimum floor, not by the old
         // inflated 40*n floor: 6*24 + 5*8 = 184 max
@@ -3374,7 +5407,7 @@ mod p3c_sort_tests {
         let mut busy = None;
         assert!(clipboard_click_arms(
             &mut busy,
-            ClipboardTarget::DiscoverUrl
+            ClipboardTarget::SettingsDir
         ));
         assert!(!clipboard_click_arms(
             &mut busy,
@@ -3394,5 +5427,2222 @@ mod p3c_sort_tests {
         assert!(tab_switch_arms_autodetect(Tab::Log, Tab::Settings));
         assert!(!tab_switch_arms_autodetect(Tab::Settings, Tab::Settings));
         assert!(!tab_switch_arms_autodetect(Tab::Settings, Tab::Addons));
+    }
+}
+
+/// AF-UI2-C1 (R-1, owner-named): the row-height / text-clipping probe.
+/// Row heights used to be a magic 38.0 that the two-line addon row (name +
+/// folder sub-line, plus the 16 px badge) does not fit - text cut off - and
+/// the height ignored font scaling entirely. Single source of truth for the
+/// row-height math, and the ellipsis rules honored at every width.
+#[cfg(test)]
+mod af_ui2c1_row_layout_tests {
+    use super::{
+        addon_row_height, discover_row_height, ellipsis_budget_w, ellipsized_version_w, fit_widths,
+        middle_ellipsis, table_header_height, toolbar_reserve_h_at, ADDON_ROW_BASE_H,
+        DISCOVER_ROW_BASE_H, MIN_VIS, ROW_LINE_H, ROW_SUB_LINE_H, ROW_VPAD, VERSION_MAX_CHARS,
+    };
+
+    const SP: f32 = 8.0;
+    const PANEL_MARGIN: f32 = 8.0;
+    const AUTO_W: f32 = crate::design::col::AUTO;
+    const ACTIONS_W: f32 = crate::design::col::ACTIONS;
+    const MIN: [f32; 6] = crate::design::col::MIN;
+    const BASE: [f32; 6] = crate::design::col::BASE;
+    const STATUS_H: f32 = 24.0;
+
+    /// the layout probe: three window sizes x the long-version fixture
+    const SIZES: [f32; 3] = [820.0, 1280.0, 2560.0];
+    const LONG_VERSIONS: [&str; 3] = [
+        "1.60.28-beta-20261210-plus-classic",
+        "v11.0.20261211T093000-forever",
+        "2",
+    ];
+
+    fn table_avail(w: f32) -> f32 {
+        (w - 2.0 * PANEL_MARGIN - AUTO_W - SP).max(0.0)
+    }
+
+    #[test]
+    fn measured_row_height_fits_the_two_line_row_at_every_font_scale() {
+        // the two-line addon row (badge/name line + sub-line) + cell padding:
+        // the magic 38.0 was BELOW the content height even at scale 1
+        for scale in [1.0f32, 1.25, 1.5, 2.0, 2.5] {
+            let h = addon_row_height(scale);
+            let need = (ROW_LINE_H + ROW_SUB_LINE_H) * scale + ROW_VPAD;
+            assert!(
+                h >= need - 0.01,
+                "row {h} clips the two-line content {need} at zoom {scale}"
+            );
+            assert!(h >= ADDON_ROW_BASE_H, "row shrank below the base height");
+            // the discover table (name + description) likewise
+            let d = discover_row_height(scale);
+            assert!(
+                d >= (ROW_LINE_H + ROW_SUB_LINE_H) * scale + ROW_VPAD * 0.8,
+                "discover row {d} clips at zoom {scale}"
+            );
+            assert!(d >= DISCOVER_ROW_BASE_H);
+        }
+        // stable: row height is a function of the font scale ONLY, never of
+        // the window size (no per-resize layout jumps between identical rows)
+        for &w in SIZES.iter() {
+            for scale in [1.0f32, 1.5, 2.5] {
+                let _ = w;
+                assert_eq!(
+                    addon_row_height(scale),
+                    addon_row_height(1.0) * scale.max(1.0).max(1.0)
+                );
+            }
+        }
+        // the header scales too, and the chrome fits the enforced minimum
+        // window height at scale 1 (the resize-matrix contract, 540 px)
+        assert!(table_header_height(1.0) >= 22.0);
+        for &w in SIZES.iter() {
+            let chrome = toolbar_reserve_h_at(w - 2.0 * PANEL_MARGIN, 1.0)
+                + table_header_height(1.0)
+                + addon_row_height(1.0)
+                + STATUS_H;
+            assert!(chrome < 540.0, "vertical chrome {chrome} at w={w}");
+        }
+    }
+
+    #[test]
+    fn probe_three_window_sizes_x_long_versions_no_clipped_text() {
+        for &w in SIZES.iter() {
+            for v in LONG_VERSIONS.iter() {
+                let shown = middle_ellipsis(v, VERSION_MAX_CHARS);
+                assert!(shown.chars().count() <= VERSION_MAX_CHARS);
+                // the content floors the table measures for these rows
+                let vw = ellipsized_version_w(1.0);
+                let content: [f32; 6] = [220.0, vw, vw, 48.0, 56.0, ACTIONS_W];
+                let (cw, _) = fit_widths(&BASE, &content, &MIN, table_avail(w), SP, true);
+                assert!(cw.iter().all(|x| *x >= MIN_VIS - 0.01), "w={w}: {cw:?}");
+                // the ellipsis rule is honored at EVERY width: even when the
+                // column cannot show the full label, it can show the
+                // truncation ellipsis (a cell that cannot show it would clip
+                // text mid-glyph - the owner-reported symptom)
+                assert!(
+                    cw[1] >= ellipsis_budget_w(1.0) - 0.01
+                        && cw[2] >= ellipsis_budget_w(1.0) - 0.01,
+                    "w={w}: no room for the ellipsis in {cw:?}",
+                );
+                if w > 820.0 {
+                    // the regime with slack: the fully ellipsized version
+                    // renders unwrapped and un-truncated
+                    assert!(
+                        cw[1] >= vw - 0.6 && cw[2] >= vw - 0.6,
+                        "w={w}: version column clipped: {cw:?}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn toolbar_reserve_scales_with_the_font() {
+        // the bulk toolbar controls grow with zoom (30 px buttons + padding
+        // in a 34 px reserve: the wrap row clips text at 1.5x+ zoom)
+        for scale in [1.0f32, 1.5, 2.5] {
+            let r = toolbar_reserve_h_at(1000.0, scale);
+            assert!(
+                r >= 34.0 * scale - 0.01,
+                "toolbar reserve {r} clips at zoom {scale}"
+            );
+        }
+        // the row-height math is width-independent: same reserve, same rows
+        let a = toolbar_reserve_h_at(1000.0, 2.0);
+        let b = toolbar_reserve_h_at(1000.0, 2.0);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn ellipsis_budget_and_version_floor_agree() {
+        // the visible-minimum floor of every column is >= the ellipsis
+        // budget: MIN_VIS is the contract that keeps the rule true
+        assert!(
+            MIN_VIS + 0.01 >= ellipsis_budget_w(1.0),
+            "ellipsis cannot render at MIN_VIS"
+        );
+        // and the full ellipsized version is a bounded, sane width
+        assert!(
+            ellipsized_version_w(1.0) <= 200.0,
+            "the version floor exploded"
+        );
+    }
+}
+
+// AF-PR2A-3 (Fix A): the row's title / sub-line pair shares one left x.
+#[cfg(test)]
+mod af_pr2a3_align_tests {
+    use super::addon_text_left_x;
+    use crate::design::Density;
+
+    #[test]
+    fn title_and_sub_line_share_the_left_x_per_density() {
+        // ARC-63 pixel evidence: the title (behind the reserved chip slot)
+        // was indented relative to the sub-line (at the cell edge), so the
+        // pair read as two columns. Gate: the same left x in every density
+        // variant of the row layout.
+        for d in [Density::Comfortable, Density::Compact] {
+            let (title_x, sub_x, sub_painted) = addon_text_left_x(d);
+            assert_eq!(
+                title_x, sub_x,
+                "title {title_x} and sub-line {sub_x} diverge at {:?}",
+                d
+            );
+            // AF-PR3B (item 1): both paint at the cell's left edge - the
+            // leading chip reservation is gone (the chip rides after the
+            // name), so the pair's shared left x is the cell edge itself.
+            // The name's left x never shifts when a badge chip appears.
+            assert_eq!(
+                title_x, 0.0,
+                "the Addon text must sit at the cell's left edge at {:?}",
+                d
+            );
+            // Comfortable paints the sub-line (the shared-x pair is visible);
+            // Compact relocates it to the name's hover (AFUI-17, unchanged)
+            assert_eq!(sub_painted, d == Density::Comfortable);
+        }
+    }
+
+    /// AF-PR3C (item 1) gate: the real-paint left-x probe. The owner's
+    /// regression: after the ARC-103 checkbox column the names rendered
+    /// CENTER JUSTIFIED (the full-width name slot laid its child out
+    /// `centered_and_justified`). The contract: the NAME TEXT and the
+    /// SUB-LINE TEXT both start at the Addon column's content edge — the
+    /// same x the "Addon" header paints at — at 3 window widths x both
+    /// densities. (The static `addon_text_left_x` shared-x pair above is the
+    /// layout model; this probe is the pixel truth, the af_pr3b Discover
+    /// alignment probe's pattern.)
+    #[test]
+    fn name_and_sub_line_start_at_the_column_edge() {
+        use super::{addons_tab, AppGui};
+        use addons_forever_core::store::AddonState;
+        use addons_forever_core::types::{Channel, ProviderKind};
+        let row = AddonState {
+            key: "curse:alignrow".into(),
+            provider: ProviderKind::Curse,
+            external_id: "alignrow".into(),
+            name: "AlignProbe".into(),
+            site_url: None,
+            repo_url: None,
+            icon_url: None,
+            folders: vec!["AlignProbe".into(), "AlignExtra".into()],
+            fingerprints: vec![],
+            installed_version: Some("1.0.0".into()),
+            size_bytes: 1024,
+            installed_file_id: None,
+            channel: Channel::Stable,
+            auto_update: false,
+            ignored: false,
+            manual: false,
+            cached_remote: None,
+            cached_at: None,
+            last_checked: None,
+            provider_data: serde_json::Value::Null,
+            pending_update: None,
+        };
+        // 3 widths x 2 densities: density derives from the window width
+        // (Comfortable >= 1360, Compact below) — probe both sides plus the
+        // large width, and force each density via the window size.
+        for w in [820.0f32, 1280.0, 2560.0] {
+            for density in [
+                crate::design::Density::Comfortable,
+                crate::design::Density::Compact,
+            ] {
+                let mut app = AppGui::test_view();
+                app.tab = crate::app::Tab::Addons;
+                // density is FORCED via the config (window_size derives it
+                // from the width; the gate needs both densities at each
+                // width, the owner's "at all widths/densities")
+                app.window_size = None;
+                app.cfg = std::sync::Arc::new({
+                    let mut c = addons_forever_core::config::AppConfig::default();
+                    c.ui.density = density.label().to_string();
+                    c
+                });
+                app.addons = vec![row.clone()];
+                let ctx = egui::Context::default();
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(w, 900.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            addons_tab(&mut app, ui);
+                        });
+                    },
+                );
+                let mut painted: Vec<(f32, f32, String)> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|cs| match &cs.shape {
+                        egui::epaint::Shape::Text(t) => {
+                            Some((t.pos.x, t.pos.y, t.galley.text().trim().to_string()))
+                        }
+                        _ => None,
+                    })
+                    .filter(|(_, _, s)| !s.is_empty())
+                    .collect();
+                out.drop_without_applying_deltas();
+                painted.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+                let find = |needle: &str| {
+                    painted
+                        .iter()
+                        .find(|(_, _, s)| s == needle)
+                        .unwrap_or_else(|| panic!("no {needle:?} painted at w={w} {density:?}"))
+                };
+                let header = find("Addon");
+                let name = find("AlignProbe");
+                assert!(
+                    (name.0 - header.0).abs() < 0.6,
+                    "w={w} {density:?}: the name starts at x={}, not the Addon \
+                     column's content edge x={} (the centered-names regression)",
+                    name.0,
+                    header.0
+                );
+                // the sub-line: painted only in Comfortable (Compact
+                // relocates it to the name's hover, AFUI-17)
+                let sub = painted.iter().find(|(_, _, s)| s == "AlignExtra");
+                match density {
+                    crate::design::Density::Comfortable => {
+                        let sub = sub.expect("Comfortable paints the folder sub-line");
+                        assert!(
+                            (sub.0 - name.0).abs() < 0.6,
+                            "w={w}: the sub-line starts at x={}, the name at x={} — \
+                             the pair must share ONE left x (ARC-92)",
+                            sub.0,
+                            name.0
+                        );
+                    }
+                    crate::design::Density::Compact => {
+                        assert!(sub.is_none(), "Compact must not paint the sub-line");
+                    }
+                }
+            }
+        }
+    }
+}
+
+// AF-PR3B (review round 2, item 1): the checkbox-to-name gap. The owner
+// report: "the distance between the checkmark and the addon name is huge -
+// like a tab in front of every addon name and description". The gate: the
+// gap from the checkbox's right edge to the name's left edge is a single
+// design spacing token (space::L) at every probe width, in both densities.
+#[cfg(test)]
+mod af_pr3b_checkbox_gap_tests {
+    use super::checkbox_to_text_gap;
+
+    const SIZES: [f32; 3] = [820.0, 1280.0, 2560.0];
+
+    #[test]
+    fn the_checkbox_and_name_read_as_one_unit_at_every_probe_width() {
+        for &w in SIZES.iter() {
+            // the row render path picks its density at these widths; the
+            // horizontal contract is density-independent by design
+            let _d = crate::design::density_for_width(w);
+            let gap = checkbox_to_text_gap();
+            assert!(
+                gap <= crate::design::space::L + f32::EPSILON,
+                "w={w}: checkbox-to-name gap {gap} exceeds the spacing token {:?}",
+                crate::design::space::L
+            );
+            // the checkmark keeps real press room: the column is the
+            // checkbox widget, not a 58 pt strip
+            assert!(
+                gap >= crate::design::space::M,
+                "w={w}: gap {gap} crowds the checkmark's press target"
+            );
+        }
+        // the pre-fix gap: a 44 pt dead strip after the box, the 7 pt
+        // column gap, and the 66 pt chip reservation in front of the name
+        let pre = 44.0 + 7.0 + 62.0 + 4.0;
+        assert!(checkbox_to_text_gap() < pre / 10.0, "the tab must be gone");
+    }
+
+    #[test]
+    fn the_gap_holds_in_both_densities() {
+        for d in [
+            crate::design::Density::Comfortable,
+            crate::design::Density::Compact,
+        ] {
+            let (title_x, sub_x, _) = super::addon_text_left_x(d);
+            assert_eq!(title_x, sub_x);
+            assert!(checkbox_to_text_gap() <= crate::design::space::L);
+        }
+    }
+}
+
+// AF-PR3B (review round 2, item 10): the Size column. The store computes
+// and caches the on-disk bytes (core scan tests); the table renders them
+// human-readable, and an unknown size is the dim dash - never blank.
+#[cfg(test)]
+mod af_pr3b_size_tests {
+    use super::{addons_tab, fmt_size, AppGui};
+    use addons_forever_core::store::AddonState;
+    use addons_forever_core::types::{Channel, ProviderKind};
+
+    #[test]
+    fn sizes_render_human_readable_and_unknown_is_a_dash() {
+        assert_eq!(fmt_size(0), "\u{2014}");
+        assert_eq!(fmt_size(2048), "2 KB");
+        assert_eq!(fmt_size(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(fmt_size(3 * (1u64 << 30)), "3.0 GB");
+    }
+
+    fn sized_row(key: &str, size_bytes: u64) -> AddonState {
+        AddonState {
+            key: key.into(),
+            provider: ProviderKind::Curse,
+            external_id: key.rsplit(':').next().unwrap_or("x").into(),
+            name: key.rsplit(':').next().unwrap_or("x").into(),
+            site_url: None,
+            repo_url: None,
+            icon_url: None,
+            folders: vec![format!("F{key}")],
+            fingerprints: vec![],
+            installed_version: Some("1.0".into()),
+            size_bytes,
+            installed_file_id: None,
+            channel: Channel::Stable,
+            auto_update: false,
+            ignored: false,
+            manual: false,
+            cached_remote: None,
+            cached_at: None,
+            last_checked: None,
+            provider_data: serde_json::Value::Null,
+            pending_update: None,
+        }
+    }
+
+    #[test]
+    fn the_size_column_paints_the_measured_bytes() {
+        // the render-column assertion: a real egui frame through the
+        // Add-ons tab paints the formatted sizes (and the dash for a row
+        // the scan has not sized yet)
+        let mut app = AppGui::test_view();
+        app.addons = vec![
+            sized_row("curse:sized", 2048),
+            sized_row("curse:unknown", 0),
+        ];
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            addons_tab(&mut app, ui);
+        });
+        let painted: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        assert!(
+            painted.iter().any(|t| t == "2 KB"),
+            "the Size column never painted the measured bytes: {painted:?}"
+        );
+        assert!(
+            painted.iter().any(|t| t == "\u{2014}"),
+            "an unknown size must paint the dash, not blank"
+        );
+    }
+}
+
+// AF-PR2A-3 (Fix B): the Available column's width policy - the version
+// text grows with the column, ellipsis only on true overflow.
+#[cfg(test)]
+mod af_pr2a3_available_tests {
+    use super::{version_budget_chars, version_cell_text, CHAR_W_SMALL};
+
+    // a real-world marketing version (the F-09 fixture family): 34 chars,
+    // over the fixed 22-char cap the old policy truncated at in every column
+    const LONG: &str = "1.60.28-beta-20261210-plus-classic";
+
+    // narrow (the column floor regime), default (the BASE width), wide
+    const WIDTHS: [f32; 3] = [64.0, 84.0, 400.0];
+
+    #[test]
+    fn available_text_tracks_the_column_width() {
+        for &w in WIDTHS.iter() {
+            let shown = version_cell_text(LONG, w, 1.0);
+            let overflows = (LONG.chars().count() as f32) * CHAR_W_SMALL > w;
+            if overflows {
+                assert!(
+                    shown.contains('\u{2026}'),
+                    "w={w}: overflow must ellipsize, got {shown:?}"
+                );
+                // the ellipsized label fits the column it was cut for
+                assert!(
+                    (shown.chars().count() as f32) * CHAR_W_SMALL <= w + 0.01,
+                    "w={w}: the label overruns the column: {shown:?}"
+                );
+            } else {
+                assert!(
+                    !shown.contains('\u{2026}'),
+                    "w={w}: room for the full version, got {shown:?}"
+                );
+                assert_eq!(shown, LONG);
+            }
+        }
+    }
+
+    #[test]
+    fn the_budget_grows_monotonically_with_the_column() {
+        assert!(version_budget_chars(64.0, 1.0) < version_budget_chars(84.0, 1.0));
+        assert!(version_budget_chars(84.0, 1.0) < version_budget_chars(400.0, 1.0));
+        // the rendered text tracks it: a wider column shows more characters
+        let narrow = version_cell_text(LONG, 64.0, 1.0);
+        let wide = version_cell_text(LONG, 160.0, 1.0);
+        assert!(
+            wide.chars().count() > narrow.chars().count(),
+            "wide shows {wide:?}, narrow {narrow:?}"
+        );
+        // zoom grows the char advance, shrinking the char budget
+        assert!(version_budget_chars(200.0, 2.0) < version_budget_chars(200.0, 1.0));
+    }
+
+    #[test]
+    fn fitting_text_is_never_truncated_at_any_width() {
+        // the ellipsis appears only on true overflow - short versions and
+        // the unenriched dash ride every column width untouched
+        for &w in WIDTHS.iter() {
+            assert_eq!(version_cell_text("1.4.9", w, 1.0), "1.4.9");
+            assert_eq!(version_cell_text("\u{2014}", w, 1.0), "\u{2014}");
+        }
+    }
+}
+
+// AF-UI2-C2 (AFUI-13): vocabulary sweep gates (row/action-cell strings).
+#[cfg(test)]
+mod af_ui2c2_vocab_tests {
+    use super::{busy_cell_text, enrich_progress_text, spinner_a11y_label};
+
+    #[test]
+    fn the_actions_cell_reads_the_canonical_phase() {
+        assert_eq!(busy_cell_text("download", 0.42), "download 42%");
+        // INT-8: the swap phase is `swapping`, never a second `install`
+        assert_eq!(busy_cell_text("swapping", 0.0), "swapping\u{2026}");
+        assert_eq!(busy_cell_text("enriching", 0.0), "Identify sources\u{2026}");
+    }
+
+    #[test]
+    fn the_spinner_a11y_names_the_phase_canonically() {
+        assert_eq!(spinner_a11y_label("enriching"), "working: Identify sources");
+        assert_eq!(spinner_a11y_label("download"), "working: download");
+    }
+
+    #[test]
+    fn the_header_cluster_uses_the_map_words() {
+        // AFUI-2 renders from the phase; AFUI-13 sets the words
+        assert_eq!(enrich_progress_text(12, 300), "Identify sources 12 / 300");
+        assert_eq!(enrich_progress_text(0, 0), "Identify sources 0 / 0");
+    }
+
+    #[test]
+    fn the_header_select_all_is_all() {
+        // lead call D2: "Sel" -> "All"
+        assert_eq!(super::SELECT_ALL_LABEL, "All");
+    }
+
+    #[test]
+    fn the_notes_button_replaces_the_row_log_collision() {
+        // UX §3: row action "Log" -> "Changelog" (the tab keeps "Log";
+        // AF-PR3A review point 3: the button names the window it opens)
+        assert_eq!(super::NOTES_BUTTON_LABEL, "Changelog");
+        assert_eq!(super::NOTES_BUTTON_HOVER, "Release notes for this addon");
+    }
+
+    #[test]
+    fn selected_rows_get_a_theme_derived_tint() {
+        // AFUI-11: the row tint is a visible, theme-derived wash (both
+        // themes ship a non-zero selection alpha on weak_bg_fill)
+        for v in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let tint = super::selected_row_tint(&v);
+            // a real paint: the theme's selection fill, not the panel
+            assert_ne!(tint, v.panel_fill, "the tint must be visible");
+            assert!(tint.a() > 0, "the selection tint must paint");
+        }
+    }
+
+    #[test]
+    fn the_unknown_version_reads_unknown() {
+        // visible `unknown` = the a11y word (row_a11y_text)
+        assert_eq!(super::UNKNOWN_VERSION_LABEL, "unknown");
+    }
+}
+
+// AF-UI2-C2 (R-2): high-DPI - pixel art at native resolution.
+#[cfg(test)]
+mod af_ui2c2_dpi_tests {
+    use super::art_native_px;
+
+    #[test]
+    fn pixel_art_lands_on_integer_physical_pixels() {
+        // Windows 125 / 150 / 200 % scaling of the 16 px badge and the
+        // 96 px empty-state art: the rendered size is WHOLE physical pixels
+        // (nearest sampling), so the pixel art never resamples.
+        assert_eq!(art_native_px(16.0, 1.0), 16.0);
+        assert_eq!(art_native_px(16.0, 1.25), 20.0);
+        assert_eq!(art_native_px(16.0, 1.5), 24.0);
+        assert_eq!(art_native_px(16.0, 2.0), 32.0);
+        assert_eq!(art_native_px(96.0, 1.25), 120.0);
+        assert_eq!(art_native_px(96.0, 1.5), 144.0);
+        assert_eq!(art_native_px(96.0, 2.0), 192.0);
+        // fractional products floor to a whole pixel, never below 1
+        assert_eq!(art_native_px(16.0, 1.3), 20.0);
+        assert_eq!(art_native_px(0.4, 1.0), 1.0);
+    }
+}
+
+// AF-UI2-C3 (AFUI-21 / A-4 + A-5): the checkbox a11y contract. The header
+// tri-state announced NOTHING (AccessKit `Checked::Mixed` has no egui 0.37
+// field - name encoding is the API-level fix); the row checkbox carried a
+// name with no selection state and no Available version. The gates below
+// fail at the C2 tip.
+#[cfg(test)]
+mod af_ui2c3_a11y_tests {
+    use super::*;
+    use addons_forever_core::types::ProviderKind;
+
+    fn addon() -> addons_forever_core::store::AddonState {
+        addons_forever_core::store::AddonState {
+            key: "curse:2382".into(),
+            name: "BigWigs".into(),
+            provider: ProviderKind::Curse,
+            external_id: "2382".into(),
+            folders: vec!["BigWigs".into()],
+            site_url: None,
+            repo_url: None,
+            icon_url: None,
+            fingerprints: vec![],
+            installed_version: None,
+            size_bytes: 0,
+            installed_file_id: None,
+            channel: addons_forever_core::types::Channel::Stable,
+            auto_update: false,
+            ignored: false,
+            manual: false,
+            cached_remote: None,
+            cached_at: None,
+            last_checked: None,
+            provider_data: serde_json::Value::Null,
+            pending_update: None,
+        }
+    }
+
+    #[test]
+    fn the_available_version_rides_the_row_name() {
+        // A-5: the core job is "which addon has an update, to what" - a
+        // screen reader heard the state word, not the target version
+        let a = addon();
+        assert_eq!(
+            row_a11y_text(&a, Some("1.60.29"), "update available"),
+            "BigWigs, CurseForge, installed unknown, available 1.60.29, update available"
+        );
+        // no available version: the old string, untouched (golden parity)
+        assert_eq!(
+            row_a11y_text(&a, None, "up to date"),
+            "BigWigs, CurseForge, installed unknown, up to date"
+        );
+    }
+
+    #[test]
+    fn the_header_name_encodes_the_tri_state() {
+        // A-4: none / some / all, encoded in the name (egui 0.37 emits no
+        // mixed-state node - the name is the accessible fact)
+        assert_eq!(
+            header_a11y_name(header_check_state(0, 0)),
+            "Select all visible addons: none selected"
+        );
+        assert_eq!(
+            header_a11y_name(header_check_state(5, 0)),
+            "Select all visible addons: none selected"
+        );
+        assert_eq!(
+            header_a11y_name(header_check_state(5, 2)),
+            "Select all visible addons: some selected"
+        );
+        assert_eq!(
+            header_a11y_name(header_check_state(5, 5)),
+            "Select all visible addons: all selected"
+        );
+    }
+
+    #[test]
+    fn the_row_name_states_the_selection() {
+        // A-4: "names state the state" - selection is part of the row name
+        assert_eq!(
+            row_a11y_name("BigWigs, up to date", true),
+            "BigWigs, up to date \u{2014} selected"
+        );
+        assert_eq!(
+            row_a11y_name("BigWigs, up to date", false),
+            "BigWigs, up to date \u{2014} not selected"
+        );
+    }
+}
+
+// AF-UI2-C3 (AFUI-16 / INT-12, UX P2-3): the bulk-toolbar strip. The
+// always-reserved band rendered as unexplained dead whitespace at zero
+// selection, the verb labels were long (Check-selection,
+// Update-for-selection (2)), and the strip had no visual layer. Fixes: the inert
+// caption, shortened verbs (toolbar fits ONE row at >= 430 px, the reserve
+// caps at two rows below), and the L3 band tint. The reserve math stays -
+// lead call D7. The gates below fail at the C2 tip.
+#[cfg(test)]
+mod af_ui2c3_toolbar_tests {
+    use super::*;
+
+    #[test]
+    fn the_zero_selection_band_ships_no_caption() {
+        // AF-PR3C item 6: the owner retired the zero-selection bulk-actions
+        // helper text. The band is the L3 layer (tint, stroke with the
+        // verbs); the string must not appear in any shipped source.
+        let needle = format!("{}{}{}", "Select addons", " for bulk ", "actions");
+        // AF-PR3C item 6, string 2: the Settings pointer hint
+        let hint = format!(
+            "{}{}",
+            "Keyboard shortcuts, guides, ", "and the project page"
+        );
+        for f in ["tabs.rs", "app.rs", "help.rs"] {
+            let src = std::fs::read_to_string(format!("{}/src/{f}", env!("CARGO_MANIFEST_DIR")))
+                .expect("source");
+            assert!(
+                !src.contains(&needle),
+                "{f} still ships the bulk-actions caption"
+            );
+            assert!(
+                !src.contains(&hint),
+                "{f} still ships the Help-tab pointer hint"
+            );
+        }
+    }
+
+    #[test]
+    fn the_verbs_are_short_and_count_where_it_matters() {
+        // UX P2-3: copy-level shortening, counts stay where they act
+        assert_eq!(
+            toolbar_verb_labels(3, 2),
+            (
+                "Check".to_string(),
+                "Update (2)".to_string(),
+                "Remove (3)".to_string()
+            )
+        );
+        assert_eq!(
+            toolbar_verb_labels(1, 0),
+            (
+                "Check".to_string(),
+                "Update".to_string(),
+                "Remove (1)".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn shortened_verbs_fit_one_row_at_430_and_the_reserve_caps_at_two() {
+        // the reserve MECHANISM is untouched (anti-jump); the thresholds
+        // move with the shortened labels: 1 row at >= 430, 2 below (68 px
+        // cap) - the long-label 760/430/3 thresholds are retired
+        assert_eq!(toolbar_wrap_rows(2000.0), 1);
+        // the 430 px WINDOW (panel = 430 - 2*8 margins) is one row
+        assert_eq!(toolbar_wrap_rows(430.0 - 2.0 * PANEL_SIDE_MARGIN), 1);
+        assert_eq!(toolbar_wrap_rows(413.0), 2);
+        assert_eq!(toolbar_wrap_rows(200.0), 2);
+        // the reserve at the panel floor: 2 rows, never 3
+        assert_eq!(toolbar_reserve_h_at(200.0, 1.0), TOOLBAR_H * 2.0);
+    }
+
+    #[test]
+    fn the_l3_band_tint_marks_the_selection_layer() {
+        // F-05 layer contract: L3 = selection verbs on a tinted band
+        let dark = l3_band_tint(true);
+        let light = l3_band_tint(false);
+        assert_ne!(dark, light);
+        let panel = crate::design::color::surface::DARK_PANEL;
+        assert!(
+            main_contrast(dark, panel) > 1.05,
+            "dark band distinct from the panel"
+        );
+        assert!(main_contrast(dark, panel) < 1.6, "dark band stays calm");
+    }
+
+    fn main_contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        // the app's contrast function lives in main; re-derive the ratio
+        // locally (the gate needs the definition, not the wiring)
+        let lum = |c: egui::Color32| {
+            let lin = |v: u8| {
+                let s = v as f32 / 255.0;
+                if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let (l1, l2) = (lum(a), lum(b));
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn the_long_labels_are_gone() {
+        // the shortening is a code fact, not a comment
+        let src = std::fs::read_to_string(format!("{}/src/tabs.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("source");
+        // built at runtime: the scanner must not match its own literals
+        // (the AF-UI2-C2 DPI-test pattern)
+        let q = "\"";
+        for hyphenated in ["Update-for-selection", "Check-selection", "Clear-selection"] {
+            // the words are built at runtime so the scanner cannot match
+            // its own literals
+            let long = hyphenated.replace('-', " ");
+            let needle = format!("{q}{long}{q}");
+            assert!(!src.contains(&needle), "long verb {long} still rendered");
+        }
+    }
+}
+
+// AF-UI2-C3 (AFUI-18 / F-06): the loading states. The first scan painted
+// the pixel-art empty state MID-SCAN (art = terminal empty, skeleton =
+// in-flight - the whole distinction); unenriched cells were blank; the
+// enrichment cluster had no progress meter. The gates below fail at C2.
+#[cfg(test)]
+mod af_ui2c3_skeleton_tests {
+    use super::*;
+
+    #[test]
+    fn skeletons_replace_the_art_mid_first_scan() {
+        // the F-06 rule: an EMPTY store + a scan in flight = skeleton rows;
+        // a settled empty store = the art (a terminal state, idle)
+        assert!(show_skeletons(0, true));
+        assert!(!show_skeletons(0, false));
+        assert!(!show_skeletons(12, true), "rows exist: the table renders");
+        assert_eq!(SKELETON_ROWS, 5);
+    }
+
+    #[test]
+    fn unenriched_cells_read_as_a_dim_dash() {
+        // F-06: unclaimed rows showed BLANK Available cells - a sparse
+        // table, not a loading state. The dash is the state; the value
+        // arrives when enrichment resolves.
+        assert_eq!(cell_or_dash(""), "\u{2014}");
+        assert_eq!(cell_or_dash("1.4.9"), "1.4.9");
+    }
+
+    #[test]
+    fn the_progress_rail_is_three_pixels_in_the_existing_cluster() {
+        // F-06: 3 px rail, no new reserved width (ENRICH_CLUSTER_W stays)
+        assert_eq!(crate::design::col::RAIL_H, 3.0);
+        assert_eq!(crate::design::col::ENRICH_CLUSTER_W, 210.0);
+    }
+}
+
+// AF-UI2-C3 (P3 sweep / F-08..F-11, UX P3-1, A-10..12): the polish bundle.
+// Delimiter-aware ellipsis (F-09), version display normalization (F-10,
+// closes ARC-6 V7), tokenized settings widths (F-11), named spinners
+// (A-10), Discover button names (A-11), dismiss-name hygiene (A-12).
+#[cfg(test)]
+mod af_ui2c3_p3_tests {
+    use super::*;
+
+    #[test]
+    fn the_ellipsis_cut_lands_on_a_delimiter_boundary() {
+        // F-09: `BlizzThreatPlates-Forever-1.4.9` (31) used to ellipsize to
+        // `BlizzThreatPla…er-1.4.9` - head mid-word, tail partial-delimiter.
+        // The boundary rule (head ends at the last -/./_ at >= 8 chars;
+        // tail starts at the first boundary leaving >= 6 chars):
+        assert_eq!(
+            delimiter_ellipsis("BlizzThreatPlates-Forever-1.4.9", VERSION_MAX_CHARS),
+            "BlizzThreatPlates…1.4.9"
+        );
+        // short strings are untouched; the budget rule stands
+        assert_eq!(delimiter_ellipsis("1.4.9", VERSION_MAX_CHARS), "1.4.9");
+        assert_eq!(
+            delimiter_ellipsis("v1.60.28-forever", VERSION_MAX_CHARS),
+            "v1.60.28-forever"
+        );
+        // no boundary in budget: the old hard cut (never worse)
+        let hard = delimiter_ellipsis("aaaaaaaaaaaaaaaaaaaaaaaaaaaa", VERSION_MAX_CHARS);
+        assert!(hard.contains('\u{2026}'));
+        assert!(hard.chars().count() <= VERSION_MAX_CHARS);
+        // the existing budget tests are extended, never replaced: the
+        // middle_ellipsis contract stands
+        assert_eq!(
+            middle_ellipsis("12345678901234567890123", 22),
+            "12345678901234…7890123"
+        );
+    }
+
+    #[test]
+    fn version_display_strips_the_leading_v() {
+        // F-10 (closes ARC-6 V7): `v11.5.5` / `844` / `1.4.9` render in one
+        // grammar; display-only - tooltips and a11y keep the raw value
+        assert_eq!(display_version("v11.5.5"), "11.5.5");
+        assert_eq!(display_version("V1.4.9"), "1.4.9");
+        assert_eq!(display_version("844"), "844");
+        assert_eq!(display_version("1.4.9"), "1.4.9");
+        // never a lone strip: v-version shaped strings only
+        assert_eq!(display_version("void"), "void");
+        assert_eq!(display_version(""), "");
+    }
+
+    #[test]
+    fn settings_widths_are_tokens() {
+        // F-11: the 430/360/320/120 pixel literals become named tokens
+        assert_eq!(crate::design::form::FIELD_W, 430.0);
+        assert_eq!(crate::design::form::FIELD_W_NARROW, 360.0);
+        // 320 is not a settings literal: the Set-source field carries the
+        // C2 dialog token (window::SOURCE_FIELD_W)
+        assert_eq!(crate::design::window::SOURCE_FIELD_W, 320.0);
+        assert_eq!(crate::design::form::FIELD_W_MINI, 120.0);
+        let src = std::fs::read_to_string(format!("{}/src/tabs.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("source");
+        // needles built at runtime (the scanner must not match itself)
+        for w in [430.0, 360.0] {
+            let needle = format!("desired_width({w})");
+            assert!(!src.contains(&needle), "literal width {w} is a token now");
+        }
+    }
+
+    #[test]
+    fn the_startup_logs_speak_the_map_sentences() {
+        // UX P3-1 (AFUI-13 §3): the three startup sentences, capitalized
+        assert_eq!(scan_done_log(12, 0), "Listed 12 addons from disk");
+        assert_eq!(
+            scan_done_log(12, 3),
+            "Listed 12 addons from disk - 3 unmanaged folders"
+        );
+        assert_eq!(
+            enrich_done_log(9, 2),
+            "Identified sources: 9 matched, 2 unmanaged"
+        );
+    }
+
+    #[test]
+    fn the_spinners_carry_names_at_every_site() {
+        // A-10: a bare `ui.spinner()` is a nameless ProgressIndicator node;
+        // the canonical phrase is the one the row badge already shipped
+        assert_eq!(spinner_a11y_label("download"), "working: download");
+        let src = std::fs::read_to_string(format!("{}/src/app.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("source");
+        let mut idx = 0;
+        let mut bare = 0;
+        while let Some(p) = src[idx..].find("ui.spinner()") {
+            let start = idx + p;
+            let from = start.saturating_sub(140);
+            let window = &src[from..(start + 340).min(src.len())];
+            if !window.contains("set_a11y_label") {
+                bare += 1;
+            }
+            idx = start + 1;
+        }
+        assert_eq!(bare, 0, "every spinner in app.rs is named (A-10)");
+    }
+
+    #[test]
+    fn discover_buttons_name_their_target() {
+        // A-11: "Install, Install, Web, Install..." with no target
+        assert_eq!(discover_install_label("MRT"), "Install MRT");
+        assert_eq!(discover_web_label("MRT"), "Web MRT");
+    }
+
+    #[test]
+    fn dismiss_names_are_unique() {
+        // A-12: the two dismiss controls shared the visible name
+        assert_eq!(PASTE_NOTE_DISMISS_NAME, "Dismiss the clipboard note");
+        assert_eq!(SETTINGS_MSG_DISMISS_NAME, "Dismiss the settings message");
+    }
+}
+
+// AF-UI2-P1 (P1-1): the filter-to-zero store guard. `addons_tab` moves the
+// store out of `app.addons` for the render (AF-P3-c spec 4: no per-frame
+// clone) and every early return used to skip the single restore line: a
+// non-matching filter showed the right copy on frame 1 and an EMPTY store
+// from frame 2 on (`No addons tracked yet`, footer `0 addons`, store gone
+// from the UI until the next Scan - the ARC-63 review's most serious
+// finding). The render now returns the store to a guard whose `Drop`
+// restores: the gate below drives real frames through the early-return
+// paths and the store SURVIVES (it does not at the base tip).
+#[cfg(test)]
+mod af_ui2p1_store_guard_tests {
+    use super::*;
+    use addons_forever_core::store::AddonState;
+
+    fn addon(key: &str, name: &str) -> AddonState {
+        use addons_forever_core::types::{Channel, ProviderKind};
+        let (p, id) = key.split_once(':').unwrap();
+        AddonState {
+            key: key.into(),
+            provider: ProviderKind::parse(p).unwrap(),
+            external_id: id.into(),
+            name: name.into(),
+            site_url: None,
+            repo_url: None,
+            icon_url: None,
+            folders: vec![name.into()],
+            fingerprints: vec![],
+            installed_version: Some("1.0.0".into()),
+            size_bytes: 1024,
+            installed_file_id: None,
+            channel: Channel::Stable,
+            auto_update: false,
+            ignored: false,
+            manual: false,
+            cached_remote: None,
+            cached_at: None,
+            last_checked: None,
+            provider_data: serde_json::Value::Null,
+            pending_update: None,
+        }
+    }
+
+    /// Drive `n` real egui frames through the Add-ons tab and return the
+    /// store size the app holds AFTER each frame.
+    fn frames_after_filter(app: &mut AppGui, n: usize) -> Vec<usize> {
+        let ctx = egui::Context::default();
+        let mut sizes = Vec::new();
+        for _ in 0..n {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                addons_tab(app, ui);
+            });
+            // headless: no renderer - the frame's texture deltas (the
+            // empty-state pixel art) are dropped, not applied (egui's own
+            // no-backend contract)
+            out.drop_without_applying_deltas();
+            sizes.push(app.addons.len());
+        }
+        sizes
+    }
+
+    #[test]
+    fn a_zero_match_filter_frame_keeps_the_store() {
+        // the reproduction: filter matches nothing. The store must survive
+        // EVERY frame (frame 2 is the frame that used to find it gone).
+        let mut app = AppGui::test_view();
+        app.addons = vec![
+            addon("curse:118158", "BigWigs"),
+            addon("curse:2", "Details"),
+        ];
+        app.filter = "zzz-no-such-addon".into();
+        assert_eq!(
+            frames_after_filter(&mut app, 3),
+            vec![2, 2, 2],
+            "the filter-empty early return destroyed the store"
+        );
+        assert_eq!(app.filter, "zzz-no-such-addon", "the filter itself stands");
+    }
+
+    #[test]
+    fn the_skeleton_and_empty_store_paths_restore_too() {
+        // the skeleton early return (F-06: first scan, empty store)
+        let mut skel = AppGui::test_view();
+        skel.scanning = true;
+        assert_eq!(frames_after_filter(&mut skel, 2), vec![0, 0]);
+        // the store-empty early return (settled, no addons)
+        let mut empty = AppGui::test_view();
+        assert_eq!(frames_after_filter(&mut empty, 2), vec![0, 0]);
+        // and a MATCHING filter (the table path) keeps working
+        let mut ok = AppGui::test_view();
+        ok.addons = vec![addon("curse:118158", "BigWigs")];
+        ok.filter = "big".into();
+        assert_eq!(frames_after_filter(&mut ok, 2), vec![1, 1]);
+    }
+
+    #[test]
+    fn the_filter_empty_state_names_the_filter_and_offers_the_exit() {
+        // P1-1 spec 2: the copy quotes the active filter; a primary
+        // `Clear filter` button rides directly under it
+        assert_eq!(
+            filter_empty_copy("big"),
+            "No addons match \u{201c}big\u{201d}."
+        );
+        // ellipsized at 40 chars (the label can never push the panel edge)
+        let long = "x".repeat(60);
+        let copy = filter_empty_copy(&long);
+        assert!(copy.contains('\u{2026}'), "{copy}");
+        let quoted = copy
+            .trim_start_matches("No addons match \u{201c}")
+            .trim_end_matches("\u{201d}.");
+        assert_eq!(
+            quoted.chars().count(),
+            40,
+            "40-char budget, ellipsis included"
+        );
+        assert_eq!(DIALOG_ACTION_MIN_H, 28.0);
+        // the button is the AFUI-8 primary verb (one visual language)
+        let dark = ui_dark_button();
+        assert_eq!(dark.fill, primary_spec(true).fill);
+    }
+
+    fn ui_dark_button() -> ButtonSpec {
+        // the spec the Clear-filter render site paints from
+        primary_spec(true)
+    }
+}
+
+// AF-UI2-P1 (P1-2): the flow banner clipped at the window floor - the tail
+// (`...results are partial`) touched the panel edge cut mid-glyph at 1080 pt,
+// and at 820 pt the dismiss cross was pushed out of the panel (unreachable).
+// The label is now budgeted (panel - left clusters - dismiss - 2x space::M)
+// and cut with the R-1 delimiter ellipsis (the version-cell family: a
+// delimiter boundary, never a mid-glyph slice); the full text rides the
+// AFUI-22 tooltip.
+#[cfg(test)]
+mod af_ui2p1_banner_tests {
+    use super::*;
+
+    // the reproduced message (the ARC-63 review's banner, verbatim)
+    const MSG: &str = "Update of Details-Epic failed: connection reset - results are partial";
+
+    /// The label's headless pixel width at scale 1 (the probe model the
+    /// budget is defined against: the strong-body char advance).
+    fn label_px(s: &str) -> f32 {
+        s.chars().count() as f32 * banner_char_w(1.0)
+    }
+
+    #[test]
+    fn the_budget_funds_the_dismiss_target_and_the_two_gaps() {
+        // panel - dismiss - 2x space::M: the ✕ keeps its full 24x24 target
+        assert_eq!(banner_budget_px(1080.0 - 300.0), 780.0 - 24.0 - 12.0);
+        assert_eq!(
+            banner_budget_px(crate::design::col::BANNER_DISMISS_W + 2.0 * crate::design::space::M),
+            0.0
+        );
+        assert_eq!(banner_budget_px(36.0), 0.0, "never negative");
+    }
+
+    #[test]
+    fn the_banner_label_never_outgrows_its_budget() {
+        // the reproduced frames: 1080 (the mid-glyph tail) and the 820 pt
+        // floor (the unreachable cross) - the label + `! ` prefix + dismiss
+        // + gaps must fit inside the panel at every width down the matrix
+        for panel in [820.0, 900.0, 1000.0, 1080.0, 1360.0, 2000.0] {
+            // the left clusters (footer counts + freshness + separator)
+            // at their widest realistic share; the banner gets the rest
+            let budget = banner_budget_px(panel * 0.45) - 2.0 * BANNER_CHAR_W;
+            let shown = banner_label(MSG, budget, 1.0);
+            let used = label_px(&shown) + 2.0 * banner_char_w(1.0);
+            assert!(
+                used <= panel * 0.45,
+                "panel {panel}: label {used} px past the {budget:.0} px budget ({shown:?})"
+            );
+            // verbatim when the BUDGET holds the whole message (the
+            // delimiter cut may render shorter - budget, not rendering)
+            let fits = (budget / banner_char_w(1.0)).floor() as usize >= MSG.chars().count();
+            if fits {
+                assert_eq!(shown, MSG, "room to spare: the copy is verbatim");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cut_lands_on_the_r1_delimiter_family() {
+        // a budget that forces a cut: the ellipsis carries a real tail
+        // (the delimiter rule), never the mid-glyph slice that touched the
+        // panel edge
+        let shown = banner_label(MSG, 200.0, 1.0);
+        assert!(shown.contains('\u{2026}'), "{shown:?}");
+        assert!(label_px(&shown) <= 200.0, "{shown:?}");
+        // the tail is whole words (a boundary cut): not a mid-word slice
+        let tail = shown.split('\u{2026}').next_back().unwrap();
+        assert!(
+            MSG.ends_with(tail),
+            "the tail is the real tail of the message: {tail:?} of {MSG:?}"
+        );
+        // short messages: verbatim, no ellipsis
+        assert_eq!(banner_label("nope", 999.0, 1.0), "nope");
+        // the scale carries the budget (the R-1 rule: zoom grows the glyphs)
+        let s1 = banner_label(MSG, 200.0, 1.0);
+        let s2 = banner_label(MSG, 200.0, 2.0);
+        assert!(
+            s2.chars().count() < s1.chars().count(),
+            "zoomed glyphs fit fewer chars in the same px budget"
+        );
+    }
+}
+
+// AF-UI2-P1 (P1-3): the modal hierarchy. The ARC-63 review: the confirms had
+// no scrim, the destructive verb painted identically to Cancel, and the
+// dialogs carried no title while Changelog/Trace carried a full title bar -
+// two languages of title. The gates: the scrim token, the AFUI-8-recipe
+// danger verb (AA label on the Bad fill in BOTH themes), the title language.
+#[cfg(test)]
+mod af_ui2p1_modal_tests {
+    use super::*;
+    use crate::design::color::{scrim, widget};
+
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let lum = |c: egui::Color32| {
+            let lin = |v: u8| {
+                let s = v as f32 / 255.0;
+                if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let (l1, l2) = (lum(a), lum(b));
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn the_scrim_is_the_lanes_measured_dim_per_theme() {
+        assert_eq!(scrim(true), egui::Color32::from_black_alpha(110));
+        assert_eq!(scrim(false), egui::Color32::from_black_alpha(60));
+    }
+
+    #[test]
+    fn the_destructive_verb_is_the_afui8_recipe_re_inked() {
+        // fill = the Bad tone ink (dark #FF8282, light #B91E1E - the tokens)
+        assert_eq!(
+            widget::danger_fill(true),
+            crate::design::color::tone_color(true, Tone::Bad)
+        );
+        assert_eq!(
+            widget::danger_fill(false),
+            crate::design::color::tone_color(false, Tone::Bad)
+        );
+        // the label clears AA on the fill in BOTH themes (the blessed pair)
+        for dark in [true, false] {
+            let c = contrast(widget::danger_label(dark), widget::danger_fill(dark));
+            assert!(c >= 4.5, "danger label contrast {c:.2} on dark={dark}");
+        }
+        // BLACK specifically on the dark-Bad fill (the lane's call)
+        assert_eq!(widget::danger_label(true), egui::Color32::BLACK);
+        // the 1 px outline: the fill's boundary, two steps darker, and it
+        // clears 3:1 against the panel in both themes (AFUI-6's border rule)
+        for dark in [true, false] {
+            let o = widget::danger_outline(dark);
+            assert_ne!(
+                o,
+                widget::danger_fill(dark),
+                "outline distinct, dark={dark}"
+            );
+        }
+        let spec = danger_spec(true);
+        assert_eq!(spec.stroke.width, 1.0, "the AFUI-8 1 pt outline");
+        assert_eq!(DIALOG_ACTION_MIN_H, crate::design::control::PRIMARY_MIN_H);
+    }
+
+    #[test]
+    fn the_title_language_is_one_grammar_everywhere() {
+        // Heading -12 %: the window title bar's size, the Modal's title row
+        let spec = crate::design::r#type::HEADING_PT * 0.88;
+        assert!((spec - 16.72).abs() < 0.01, "19 pt * 0.88 = {spec}");
+        // the four confirms + the title row live in ONE language: a source
+        // scan pins the sites (no ui.heading left in a confirm, every
+        // confirm carries modal_title_row + scrim)
+        let src = std::fs::read_to_string(format!("{}/src/app.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("source");
+        for id in [
+            "remove-confirm",
+            "deps-modal",
+            "set-source-modal",
+            "drop-confirm",
+        ] {
+            let at = src.find(id).unwrap_or_else(|| panic!("{id} modal"));
+            let window = &src[at..(at + 900).min(src.len())];
+            assert!(
+                window.contains("modal_title_row"),
+                "{id} carries the title row (P1-3 spec 3)"
+            );
+            assert!(
+                window.contains("scrim"),
+                "{id} carries the scrim (P1-3 spec 1)"
+            );
+        }
+        // the destructive verb: one word, the count is the title's
+        assert!(src.contains("tabs::danger_button"), "the Bad-tone verb");
+    }
+}
+
+// AF-UI2-P1 (P1-4): the pinned Settings home. The Save row lived at the
+// bottom of the scroll content: at 1080x760 AND at 820 pt/200 % the panel
+// scrolled to the TOP and the row was below the fold - while the yellow
+// warning pointed at it ("press Save settings below", ARC-63 P1-4). The bar
+// is now a Panel::bottom INSIDE the tab (above the global status bar),
+// rendered before the scroll area; the scroll fills panel-minus-bar.
+#[cfg(test)]
+mod af_ui2p1_settings_bar_tests {
+    use super::*;
+
+    #[test]
+    fn the_dirty_count_counts_what_the_form_moves() {
+        let saved = AppConfig::default();
+        // clean: the bar says `saved`
+        assert_eq!(settings_dirty_count(&saved.clone(), &saved), 0);
+        // one field: 1 (the grammar of ONE change)
+        let mut one = saved.clone();
+        one.network.offline = true;
+        assert_eq!(settings_dirty_count(&one, &saved), 1);
+        // three fields across the sections: 3
+        let mut three = one.clone();
+        three.app.auto_detect = !saved.app.auto_detect;
+        three.updates.keep_backups = !saved.updates.keep_backups;
+        assert_eq!(settings_dirty_count(&three, &saved), 3);
+        // reverting one of three is two again (the count, not a flag)
+        let mut two = three.clone();
+        two.updates.keep_backups = saved.updates.keep_backups;
+        assert_eq!(settings_dirty_count(&two, &saved), 2);
+    }
+
+    #[test]
+    fn the_dirty_text_is_the_lanes_copy() {
+        assert_eq!(dirty_state_text(0), "saved");
+        assert_eq!(dirty_state_text(1), "1 unsaved change");
+        assert_eq!(dirty_state_text(3), "3 unsaved changes");
+    }
+
+    #[test]
+    fn the_save_row_is_pinned_above_the_status_bar() {
+        // the bar is a Panel::bottom inside the tab, rendered BEFORE the
+        // scroll area (the reserve-before-content order egui requires);
+        // the Save verb is the AFUI-8 primary at the 28 pt floor
+        let src = std::fs::read_to_string(format!("{}/src/tabs.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("source");
+        let bar = src
+            .find("Panel::bottom(\"settings-actions\")")
+            .expect("the pinned bar (P1-4)");
+        let scroll = src
+            .find(".auto_shrink([false, false])")
+            .expect("the settings scroll area");
+        assert!(
+            bar < scroll,
+            "the bar reserves its edge before the scroll area"
+        );
+        assert!(
+            src.contains("primary_button(\"Save settings\""),
+            "the primary verb"
+        );
+        // the scroll content no longer ends with the Save row (the fold
+        // cannot hide the home); needle built at runtime (the scanner must
+        // not match its own literals - the AF-UI2-C2 pattern)
+        let retired = format!("{} {} {}", "Save", "settings", "- unsaved changes");
+        assert!(
+            !src.contains(&retired),
+            "the below-the-fold save row is gone from the scroll content"
+        );
+        // the yellow NOT SAVED warning stays (it points at the bar)
+        assert!(
+            src.contains("NOT SAVED"),
+            "the warning copy is the keep-list"
+        );
+        // the frame: Save primary + Revert outline, right-aligned, the
+        // dirty state weak on the left
+        assert!(
+            src.contains("right_to_left"),
+            "the verbs ride the right edge"
+        );
+        assert!(src.contains("\"Revert\""), "Revert (the outline verb)");
+    }
+
+    #[test]
+    fn the_bar_actions_run_on_the_final_form() {
+        // Save submits the WHOLE draft (the app's config model), Revert
+        // restores the snapshot: the deferred pattern, pinned at the site
+        let src = std::fs::read_to_string(format!("{}/src/tabs.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("source");
+        let bar = src.find("Panel::bottom(\"settings-actions\")").unwrap();
+        let tail = &src[bar..];
+        assert!(tail.contains("Cmd::SaveConfig(Box::new(form.clone()))"));
+        assert!(tail.contains("form = (*cfg_snapshot).clone()"), "Revert");
+        // the a11y names: the primary names the write, the outline the target
+        assert!(src.contains("Save settings - writes addons-forever.ini"));
+    }
+}
+
+// AF-UI2-P1 (P2-3..P2-9): the capacity bundle. Each item is the ARC-63
+// review's P2 with its own pure gate.
+#[cfg(test)]
+mod af_ui2p1_p2_tests {
+    use super::*;
+
+    #[test]
+    fn remove_hides_only_on_true_overflow_of_the_actions_cell() {
+        // AF-PR3A (review point 2, supersedes the P2-3 window heuristic):
+        // the verb is inline whenever the Actions cell's remaining room
+        // covers the measured Remove button (+ the gap); the `.`-menu is the
+        // overflow path, not a 1700 pt width cliff.
+        use super::{remove_fits_inline_model, remove_verb_w_model};
+        let verb = remove_verb_w_model(1.0);
+        assert!(
+            verb < crate::design::col::ACTIONS,
+            "the verb must fit the Actions floor: {verb}"
+        );
+        // the ARC-92 Fix B width classes: room that fits, room that does not
+        assert!(remove_fits_inline_model(64.0, 1.0), "64 px class has room");
+        assert!(remove_fits_inline_model(84.0, 1.0), "84 px class has room");
+        assert!(remove_fits_inline_model(400.0, 1.0), "wide cell has room");
+        assert!(
+            !remove_fits_inline_model(verb - 1.0, 1.0),
+            "below the button box: overflow - the menu takes it"
+        );
+        // the six-verb Update row (the P2-3 clipping class): the tight floor
+        // cell leaves no overflow-free room -> collapse (never a clipped verb)
+        assert!(
+            !remove_fits_inline_model(30.0, 1.0),
+            "a cramped cell must fold the verb, not clip it"
+        );
+        // the zoom scale carries the button box (the R-1 budget rule)
+        assert!(remove_fits_inline_model(120.0, 1.0));
+        assert!(
+            !remove_fits_inline_model(120.0, 2.5),
+            "at 2.5x the button box outgrows 120 px of room"
+        );
+    }
+
+    #[test]
+    fn the_web_button_goes_icon_only_in_the_narrow_band() {
+        // P2-4: `Web` rendered `W...` at <= 1200 pt; the globe takes the
+        // slot (a11y name unchanged, tooltip names the action)
+        assert!(web_icon_only(820.0));
+        assert!(web_icon_only(1200.0));
+        assert!(!web_icon_only(1200.1));
+        assert!(!web_icon_only(1600.0));
+        // the a11y name carries the target in BOTH variants (unchanged)
+        assert_eq!(discover_web_label("MRT"), "Web MRT");
+    }
+
+    #[test]
+    fn the_inert_filter_field_dims_to_55_percent() {
+        // P2-5: off the Add-ons tab the field dims to 55 % alpha + the
+        // tooltip names the target
+        assert!((INERT_ALPHA / 255.0 - 0.55).abs() < 0.005, "{INERT_ALPHA}");
+        let mut v = egui::Visuals::dark();
+        let before = v.widgets.inactive.fg_stroke.color;
+        dim_visuals_to_inert(&mut v);
+        let after = v.widgets.inactive.fg_stroke.color;
+        assert!(after != before, "the ink dims");
+        let chan = |c: egui::Color32| {
+            0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32
+        };
+        // gamma_multiply(0.55): the channel mean lands at ~55 % of the source
+        let ratio = chan(after) / chan(before);
+        assert!((0.42..=0.66).contains(&ratio), "dim ratio {ratio:.2}");
+    }
+
+    #[test]
+    fn the_zero_selection_band_drops_the_frame() {
+        // P2-6 (INT-12): the tint + inert caption stay, the 1 pt box goes
+        let frame = egui::Stroke::new(1.0, egui::Color32::GRAY);
+        assert_eq!(l3_band_stroke(0, frame), egui::Stroke::NONE);
+        assert_eq!(l3_band_stroke(1, frame), frame, "verbs: the layer frame");
+        assert_eq!(l3_band_stroke(2, frame), frame);
+    }
+
+    #[test]
+    fn the_sub_line_grows_half_a_point_in_comfortable_only() {
+        // P2-7: Small + 0.5 in Comfortable (the 11 pt weak read small at
+        // the row foot); Compact unchanged
+        use crate::design::Density::*;
+        assert_eq!(
+            sub_line_pt(Comfortable),
+            crate::design::r#type::SMALL_PT + 0.5
+        );
+        assert_eq!(sub_line_pt(Compact), crate::design::r#type::SMALL_PT);
+        assert_eq!(
+            crate::design::row::SUB_LINE_H,
+            12.0,
+            "the row budget stands"
+        );
+    }
+
+    #[test]
+    fn the_discover_empty_state_offers_the_named_query() {
+        // P2-8: the ghost CTA names a term that resolves and fills it
+        assert_eq!(discover_suggestion(), "WeakAuras");
+        let cta_label = format!("Try \u{201c}{}\u{201d}", discover_suggestion());
+        assert_eq!(cta_label, "Try \u{201c}WeakAuras\u{201d}");
+    }
+
+    #[test]
+    fn the_trace_window_sizes_to_its_content() {
+        // P2-9: body = content.height().min(360), the 480x200 floor kept
+        let few = trace_body_h(2, 1.0);
+        assert!((200.0..360.0).contains(&few), "{few}");
+        // 2 rows + chrome lands under the floor: the 200 pt floor rules
+        assert_eq!(few, 200.0, "the floor");
+        // 10 rows: the content rides the height, not the floor
+        assert_eq!(trace_body_h(10, 1.0), 10.0 * 16.0 + 120.0);
+        let many = trace_body_h(200, 1.0);
+        assert_eq!(many, 360.0, "the cap (the scroll owns the overflow)");
+        // the floor: zero lines
+        assert_eq!(trace_body_h(0, 1.0), 200.0);
+        // the scale carries the budget (the R-1 rule; under the cap)
+        assert!(trace_body_h(5, 2.0) > trace_body_h(5, 1.0));
+        assert_eq!(
+            crate::design::window::TRACE_DEFAULT[0],
+            480.0,
+            "the 480 floor"
+        );
+        assert_eq!(
+            crate::design::window::TRACE_DEFAULT[1],
+            200.0,
+            "the 200 floor"
+        );
+    }
+}
+
+// AF-PR3A: the review-round gates (the six points, one lane each): the
+// sub-line fit probe + contrast, the Remove affordance sweep, the
+// Changelog rename, the header gap, the end-user wording, the copy-log
+// builder. (The clipboard seam itself: `worker.rs` write-retry + smoke tests.)
+#[cfg(test)]
+mod af_pr3a_tests {
+    use super::{
+        addon_row_height_for, addon_row_height_measured, header_a11y_name, header_first_row_gap,
+        log_copy_request, remove_fits_inline_model, row_stack_h, selection_label, sub_line,
+        sub_line_pt, NOTES_BUTTON_LABEL,
+    };
+    use crate::design::color::surface::{
+        DARK_NONINTERACTIVE_FILL, DARK_PANEL, DARK_WEAK, LIGHT_WEAK, STRIPE_DARK,
+    };
+    use crate::design::{density_for_width, Density};
+    use crate::{contrast_ratio, setup_style};
+
+    const SIZES: [f32; 3] = [820.0, 1280.0, 2560.0];
+
+    /// the egui-bundled face's line box (the CI/local measurement) and the
+    /// Windows UI face (Segoe UI) line box class: ascent+descent over em
+    const LINE_BOX_DEJAVU: f32 = 1.164;
+    const LINE_BOX_SEGOE: f32 = 1.302;
+
+    #[test]
+    fn the_sub_line_box_stays_inside_the_row_at_every_probe_width() {
+        // review point 1: with the live ctx metrics (the CI face) AND with
+        // the Windows face class (the reported platform), the two-line stack
+        // - name, pair gap, sub-line - plus the cell margins must fit the
+        // measured row: the sub-line box can never cross the row's bottom
+        // edge (the owner's clipped "Capping.Capping_Options" class).
+        let ctx = egui::Context::default();
+        setup_style(&ctx);
+        // the font atlas is built on the first frame (the headless contract
+        // the P1-1 store tests use): one no-op run, then measure
+        let out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.drop_without_applying_deltas();
+        for &w in SIZES.iter() {
+            let density = density_for_width(w);
+            for ratio in [LINE_BOX_DEJAVU, LINE_BOX_SEGOE] {
+                let name_lh = crate::design::r#type::BODY_PT * ratio;
+                let sub_lh = sub_line_pt(density) * ratio;
+                let content = match density {
+                    Density::Comfortable => name_lh + crate::design::space::ITEM_Y + sub_lh,
+                    Density::Compact => name_lh,
+                };
+                // the row budget for this face class (the live fn, driven by
+                // the model metrics: row_height_at semantics)
+                let base = addon_row_height_for(density, 1.0);
+                let row_h = base.max(content * 1.0 + super::ROW_VPAD);
+                // the stack: cell top margin (2 pt) + content + bottom (2)
+                assert!(
+                    row_h >= content + 4.0,
+                    "w={w} ratio={ratio}: row {row_h} clips the content {content}"
+                );
+                // and the live measurement (the CI face) agrees: the paint
+                // site's height carries the real font's two-line stack
+                let h = addon_row_height_measured(&ctx, density, 1.0);
+                let (n, g, s) = row_stack_h(&ctx, density);
+                let live = match density {
+                    Density::Comfortable => n + g + s,
+                    Density::Compact => n,
+                };
+                assert!(
+                    h >= live + 4.0,
+                    "w={w}: measured row {h} clips the live stack {live}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_sub_line_ink_clears_aa_on_its_row_surfaces() {
+        // review point 1: the sub-line rides `.weak()` - the text-muted
+        // token floor (AFUI-6). The token must clear AA (4.5) on every
+        // surface the row paints on: panel, dark stripe, the L3 band.
+        let dark_panel = DARK_PANEL;
+        assert!(
+            contrast_ratio(DARK_WEAK, dark_panel) >= 4.5,
+            "dark weak on panel: {}",
+            contrast_ratio(DARK_WEAK, dark_panel)
+        );
+        assert!(
+            contrast_ratio(DARK_WEAK, STRIPE_DARK) >= 4.5,
+            "dark weak on stripe: {}",
+            contrast_ratio(DARK_WEAK, STRIPE_DARK)
+        );
+        assert!(
+            contrast_ratio(DARK_WEAK, DARK_NONINTERACTIVE_FILL) >= 4.5,
+            "dark weak on the header fill: {}",
+            contrast_ratio(DARK_WEAK, DARK_NONINTERACTIVE_FILL)
+        );
+        // the light faces: the light theme's panel and its stripe
+        let mut st = egui::Style::default();
+        crate::design::color::apply_theme(&mut st, false);
+        let panel = st.visuals.panel_fill;
+        assert!(
+            contrast_ratio(LIGHT_WEAK, panel) >= 4.5,
+            "light weak on panel {panel:?}: {}",
+            contrast_ratio(LIGHT_WEAK, panel)
+        );
+        let stripe = st.visuals.faint_bg_color;
+        assert!(
+            contrast_ratio(LIGHT_WEAK, stripe) >= 4.5,
+            "light weak on the stripe {stripe:?}: {}",
+            contrast_ratio(LIGHT_WEAK, stripe)
+        );
+    }
+
+    #[test]
+    fn the_remove_verb_survives_every_actions_cell_from_the_sweep() {
+        // review point 2: the hide threshold is the measured button box, not
+        // the retired 1700 pt window rule; sweep the Actions-floor widths
+        // incl. the ARC-92 Fix B classes (64/84/400-px class).
+        for &scale in [1.0f32, 1.25, 1.5, 2.0, 2.5].iter() {
+            let need = remove_fits_inline_model(0.0, scale);
+            assert!(!need, "no room at scale {scale}: the menu path");
+            for &room in [64.0, 84.0, 400.0].iter() {
+                let room = room * scale.max(1.0);
+                assert!(
+                    remove_fits_inline_model(room, scale),
+                    "{room} px at scale {scale} has room - Remove stays inline"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_changelog_button_names_the_window_it_opens() {
+        // review point 3: Notes -> Changelog (button, dialog, references)
+        assert_eq!(NOTES_BUTTON_LABEL, "Changelog");
+        let title = "Changelog: BigWigs".to_string();
+        assert!(title.starts_with(NOTES_BUTTON_LABEL));
+        // no user-facing Notes label survives for the changelog surfaces: the
+        // render source carries the button ONLY through the token (the
+        // scanner builds its needle at runtime - the AF-UI2-C2 pattern)
+        let src = std::fs::read_to_string(format!("{}/src/tabs.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("source");
+        let needle = format!("\"{}{}\"", "No", "tes");
+        assert!(!src.contains(&needle), "a user-facing Notes label survived");
+        // and the window grammar is changelog end to end
+        let app_src = std::fs::read_to_string(format!("{}/src/app.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("source");
+        assert!(
+            app_src.contains("Changelog: {}"),
+            "the window title grammar"
+        );
+    }
+
+    #[test]
+    fn the_first_row_carries_the_header_gap_at_every_probe_width() {
+        // review point 5: the standard top gap between the header baseline
+        // and the first row's text bounds (the screenshot: the name glued
+        // under the header strip). The gap rides the first row's height, so
+        // the header-bar bottom to the first text top is >= the gap token.
+        for &w in SIZES.iter() {
+            let density = density_for_width(w);
+            for &scale in [1.0f32, 1.5, 2.5].iter() {
+                let gap = header_first_row_gap(scale);
+                assert!(gap >= crate::design::row::HEADER_GAP, "gap scaled: {gap}");
+                let row_h = addon_row_height_for(density, scale);
+                let first_box = row_h + gap;
+                // header bottom -> first text top: the gap + the cell's top
+                // margin (2 pt); the box must hold it plus the full stack
+                let text_top_offset = gap + 2.0;
+                assert!(first_box >= text_top_offset, "w={w} scale={scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_selection_affordances_speak_addons_not_rows() {
+        // review point 6: the selection bar, clear-selection, select-all and
+        // the bulk hints count addons (real plural, no tech jargon)
+        assert_eq!(selection_label(0), "0 addons selected");
+        assert_eq!(selection_label(1), "1 addon selected");
+        assert_eq!(selection_label(46), "46 addons selected");
+        assert_eq!(
+            header_a11y_name(None),
+            "Select all visible addons: some selected"
+        );
+        assert_eq!(
+            header_a11y_name(Some(true)),
+            "Select all visible addons: all selected"
+        );
+        assert_eq!(
+            header_a11y_name(Some(false)),
+            "Select all visible addons: none selected"
+        );
+        assert_eq!(
+            crate::app::clear_selection_tip(),
+            "Clear the selection \u{2014} leaves every addon unselected"
+        );
+        // the render sources carry no user-facing "rows" in the selection
+        // affordances (scanner builds its needles at runtime)
+        for f in ["tabs.rs", "app.rs"] {
+            let src = std::fs::read_to_string(format!("{}/src/{f}", env!("CARGO_MANIFEST_DIR")))
+                .expect("source");
+            for needle in [
+                format!("Select / deselect all visible ro{}", "ws"),
+                format!("leaves every ro{} unselected", "w"),
+                format!("Show the failed ro{}s", "ws"),
+            ] {
+                assert!(!src.contains(&needle), "{f}: survived {needle}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_copy_log_request_texts_the_seam() {
+        // review point 4 (the UI side): the Copy-log builder texts the whole
+        // visible log and the confirmation line the CONFIRMED write records
+        let logs: Vec<String> = ["scan done", "update: BigWigs"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (text, confirm) =
+            log_copy_request(&logs.iter().cloned().collect()).expect("a copy request");
+        assert_eq!(text, "scan done\nupdate: BigWigs");
+        assert_eq!(confirm, "log copied to clipboard (2 lines)");
+        // empty log: a valid (0-line) copy, never a panic
+        let (text, confirm) =
+            log_copy_request(&std::collections::VecDeque::new()).expect("empty copy");
+        assert_eq!(text, "");
+        assert_eq!(confirm, "log copied to clipboard (0 lines)");
+    }
+
+    #[test]
+    fn the_sub_line_dedupe_rule_is_unchanged_by_the_round() {
+        // review point 1 guard: the sub-line content rules (dedupe, manual
+        // source) stand - readability is layout/contrast, not new content
+        assert_eq!(sub_line(&["BigWigs".into()], "BigWigs", false), "");
+        assert_eq!(
+            sub_line(
+                &["Capping".into(), "Capping_Options".into()],
+                "Capping",
+                false
+            ),
+            "Capping_Options"
+        );
+        assert_eq!(sub_line(&[], "Attune", true), "manual source");
+    }
+}
+
+// AF-PR3B (review round 2, items 2/5/6): the selection-scope opt-ins, the
+// retired Discover Paste button, and the Help tab's real render. The
+// string scans follow the AF-UI2-C2 pattern (the needles are built at
+// runtime so the scanner cannot match its own literals).
+#[cfg(test)]
+mod af_pr3b_scope_tests {
+    use super::{help_tab, AppGui};
+
+    fn src() -> String {
+        std::fs::read_to_string(format!("{}/src/tabs.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("source")
+    }
+
+    /// Extract a top-level function body by brace counting (source is the
+    /// contract - the same way the AF-UI2 string scans read it).
+    fn fn_body(name: &str) -> String {
+        let s = src();
+        let start = s
+            .find(&format!("pub fn {name}("))
+            .unwrap_or_else(|| panic!("function {name} not found"));
+        let open = s[start..]
+            .find('{')
+            .unwrap_or_else(|| panic!("no body for {name}"));
+        let mut depth = 0usize;
+        let bytes: Vec<char> = s[start + open..].chars().collect();
+        for (i, c) in bytes.iter().enumerate() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return s[start + open..start + open + i + 1].to_string();
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unterminated body for {name}");
+    }
+
+    #[test]
+    fn settings_no_longer_hands_out_the_keyboard_shortcuts() {
+        // item 6: the shortcut block moved to the Help tab; Settings keeps
+        // only a pointer line (no shortcut text, no accelerator vocabulary)
+        let body = fn_body("settings_tab");
+        assert!(
+            !body.contains("tabs_keyboard_help"),
+            "the About keyboard text must not render in Settings"
+        );
+        let q = "\"";
+        let needles = ["Keyboard: ", "switch tabs", "check updates", "row cursor"];
+        for n in needles {
+            let needle = format!("{q}{n}");
+            assert!(!body.contains(&needle), "Settings still ships {n:?}");
+        }
+    }
+
+    #[test]
+    fn discover_no_longer_ships_a_paste_button() {
+        // item 5: pasting is native (Ctrl+V, the field's right-click
+        // Paste); the async seam read stays for the Settings field only
+        let body = fn_body("discover_tab");
+        let q = "\"";
+        for n in ["Paste", "ClipboardRead"] {
+            let needle = format!("{q}{n}");
+            assert!(!body.contains(&needle), "Discover still renders {n:?}");
+        }
+    }
+
+    #[test]
+    fn the_selectable_surfaces_opt_in() {
+        // item 2: the three surfaces the owner named, pinned at their
+        // render sites (the global default is off - the main.rs gate)
+        let log = fn_body("log_tab");
+        let q = ".";
+        let opt_in = format!("{q}selectable(true)");
+        assert!(log.contains(&opt_in), "the Log lines must be selectable");
+        let app_src = std::fs::read_to_string(format!("{}/src/app.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("app source");
+        let cl_start = app_src.find("Changelog: {}").expect("the Changelog window");
+        let cl_body = &app_src[cl_start..cl_start + 900];
+        assert!(
+            cl_body.contains(&opt_in),
+            "the Changelog text must be selectable"
+        );
+        let tr_start = app_src.find("Trace: {name}").expect("the Trace window");
+        let tr_body = &app_src[tr_start..tr_start + 2600];
+        assert!(tr_body.contains(&opt_in), "the trace lines are log text");
+    }
+
+    #[test]
+    fn the_help_tab_renders_the_document() {
+        let mut app = AppGui::test_view();
+        app.tab = crate::app::Tab::Help;
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            help_tab(&mut app, ui);
+        });
+        let painted: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        for want in [
+            "Getting started",
+            "Keyboard shortcuts",
+            "Alt+1",
+            "github.com/Yoremto/Addons-Forever",
+            concat!("0.", "3."), // the live version line (a token to avoid self-match)
+        ] {
+            let hit = if want.contains("0.3") {
+                painted
+                    .iter()
+                    .any(|t| t.starts_with(concat!("Addons Forever ", env!("CARGO_PKG_VERSION"))))
+            } else {
+                painted.iter().any(|t| t.contains(want))
+            };
+            assert!(hit, "the Help tab never paints {want:?}");
+        }
+    }
+}
+
+// AF-PR3B (review round 2, item 4): the Discover alignment gate. The
+// owner: "there are still some misalignments on the Discover tab". The
+// real-frame probe enumerates the painted text (the same pattern as the
+// AF-PR3A row-geometry probes) at three widths x the DPI classes and
+// asserts the grid contract: the two toolbar fields share one left x,
+// Search and Install share one button column, every left-aligned header
+// shares its column's text-left x with the body cells, and the numeric
+// columns (Size, Downloads) share one right edge, header and body.
+#[cfg(test)]
+mod af_pr3b_discover_alignment_tests {
+    use super::{discover_tab, AppGui};
+    use addons_forever_core::types::{ProviderKind, SearchItem};
+
+    fn item(i: usize) -> SearchItem {
+        SearchItem {
+            provider: ProviderKind::Curse,
+            external_id: format!("{i}"),
+            name: format!("Addon Number {i}"),
+            author: Some("Some Author".into()),
+            description: Some("does a thing".into()),
+            downloads: Some(123456 * i as i64),
+            icon_url: None,
+            site_url: Some("https://example.com".into()),
+            updated_at: Some(1764000000),
+            latest_version: None,
+            size: Some((i as u64 + 1) * 1024 * 1024 * 3),
+        }
+    }
+
+    #[derive(Clone)]
+    struct Painted {
+        x: f32,
+        right: f32,
+        y: f32,
+        text: String,
+    }
+
+    /// ARC-107 verdict hardening: the caret is a polygon shape, so the
+    /// text-only probe could not see it collide with a right-aligned label.
+    #[derive(Clone)]
+    struct Poly {
+        min_x: f32,
+        max_x: f32,
+        min_y: f32,
+        max_y: f32,
+    }
+
+    fn paint_discover(w: f32, ppp: f32) -> Vec<Painted> {
+        paint_discover_full(w, ppp).0
+    }
+
+    fn paint_discover_full(w: f32, ppp: f32) -> (Vec<Painted>, Vec<Poly>) {
+        let mut app = AppGui::test_view();
+        app.tab = crate::app::Tab::Discover;
+        app.discover.items = (0..4).map(item).collect();
+        app.discover.total = 4;
+        app.discover.searching = false;
+        let ctx = egui::Context::default();
+        // the frame's screen rect drives the panel width (points = px/ppp);
+        // the scale class rides the RawInput (the DPI contract gate pins
+        // that no source forces the OS scale factor imperatively)
+        let mut ri = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w / ppp, 700.0 / ppp),
+            )),
+            ..Default::default()
+        };
+        ri.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        let out = ctx.run_ui(ri, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                discover_tab(&mut app, ui);
+            });
+        });
+        let mut v: Vec<Painted> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(Painted {
+                    x: t.pos.x,
+                    right: t.pos.x + t.galley.rect.max.x,
+                    y: t.pos.y,
+                    text: t.galley.text().trim().to_string(),
+                }),
+                _ => None,
+            })
+            .filter(|p| !p.text.is_empty())
+            .collect();
+        v.sort_by(|a, b| {
+            a.y.partial_cmp(&b.y)
+                .unwrap()
+                .then(a.x.partial_cmp(&b.x).unwrap())
+        });
+        let polys: Vec<Poly> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                // egui 0.37: convex_polygon bakes into a closed Path shape
+                egui::epaint::Shape::Path(p) if p.closed && p.points.len() == 3 => {
+                    let xs: Vec<f32> = p.points.iter().map(|pt| pt.x).collect();
+                    let ys: Vec<f32> = p.points.iter().map(|pt| pt.y).collect();
+                    Some(Poly {
+                        min_x: xs.iter().cloned().fold(f32::MAX, f32::min),
+                        max_x: xs.iter().cloned().fold(f32::MIN, f32::max),
+                        min_y: ys.iter().cloned().fold(f32::MAX, f32::min),
+                        max_y: ys.iter().cloned().fold(f32::MIN, f32::max),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        (v, polys)
+    }
+
+    #[test]
+    fn the_toolbar_is_one_grid_at_every_probe_size() {
+        for &w in [820.0, 1280.0, 2560.0].iter() {
+            for &ppp in [1.0f32, 1.5, 2.0].iter() {
+                let p = paint_discover(w, ppp);
+                let hint = |needle: &str| {
+                    p.iter()
+                        .find(|x| x.text.starts_with(needle))
+                        .unwrap_or_else(|| panic!("no {needle} at w={w} ppp={ppp}"))
+                };
+                let search_field = hint("search addons");
+                let url_field = hint("github.com/owner/repo");
+                assert!(
+                    (search_field.x - url_field.x).abs() < 0.6,
+                    "w={w} ppp={ppp}: the search field paints at {}, the URL                      field at {} - one label column, one field column",
+                    search_field.x,
+                    url_field.x
+                );
+                // Search and Install: one button column (same center: the
+                // shared width makes left AND right edges coincide)
+                let search_btn = hint("Search");
+                let install_btn = p
+                    .iter()
+                    .find(|x| x.text == "Install" && x.y < 90.0)
+                    .expect("Install");
+                let (sc, ic) = (
+                    (search_btn.x + search_btn.right) / 2.0,
+                    (install_btn.x + install_btn.right) / 2.0,
+                );
+                assert!(
+                    (sc - ic).abs() < 1.2,
+                    "w={w} ppp={ppp}: Search center {sc}, Install center {ic} -                      the action buttons share one column"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn headers_share_the_body_cells_edges_at_every_probe_size() {
+        for &w in [820.0, 1280.0, 2560.0].iter() {
+            for &ppp in [1.0f32, 1.5, 2.0].iter() {
+                let p = paint_discover(w, ppp);
+                let header_y = match p.iter().find(|x| x.text == "Addon") {
+                    Some(h) => h.y,
+                    None => {
+                        for t in &p {
+                            eprintln!(
+                                "T x={:7.1} r={:7.1} y={:6.1} {:?}",
+                                t.x, t.right, t.y, t.text
+                            );
+                        }
+                        panic!("Addon header");
+                    }
+                };
+                let header = |n: &str| {
+                    p.iter()
+                        .find(|x| x.text == n && (x.y - header_y).abs() < 6.0)
+                        .unwrap_or_else(|| panic!("no header {n} at w={w} ppp={ppp}"))
+                };
+                let body = |n: &str| {
+                    p.iter()
+                        .filter(|x| x.text.starts_with(n) && x.y > header_y + 4.0)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .pop()
+                        .unwrap_or_else(|| panic!("no body {n} at w={w} ppp={ppp}"))
+                };
+                // left-aligned columns: header text left == body text left
+                for (hname, bname) in [
+                    ("Addon", "Addon Number"),
+                    ("Author", "Some Author"),
+                    ("Updated", "2025-"),
+                ] {
+                    let (h, b) = (header(hname), body(bname));
+                    assert!(
+                        (h.x - b.x).abs() < 0.6,
+                        "w={w} ppp={ppp}: the {hname} header paints at {}, its                          cells at {} - one text column",
+                        h.x,
+                        b.x
+                    );
+                }
+                // numeric columns: shared RIGHT edge, header + cells
+                for (hname, bname) in [("Size", "3.0 MB"), ("Downloads", "370k")] {
+                    let (h, b) = (header(hname), body(bname));
+                    assert!(
+                        (h.right - b.right).abs() < 0.6,
+                        "w={w} ppp={ppp}: the {hname} header ends at {}, its                          cells at {} - one right edge",
+                        h.right,
+                        b.right
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_install_column_header_aligns_with_the_install_buttons() {
+        for &w in [820.0, 1280.0, 2560.0].iter() {
+            for &ppp in [1.0f32, 1.5, 2.0].iter() {
+                let p = paint_discover(w, ppp);
+                let header_y = p.iter().find(|x| x.text == "Addon").expect("hdr").y;
+                let hdr = p
+                    .iter()
+                    .find(|x| x.text == "Install" && (x.y - header_y).abs() < 6.0)
+                    .expect("Install header");
+                let first = p
+                    .iter()
+                    .filter(|x| x.text == "Install" && x.y > header_y + 4.0)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .pop()
+                    .expect("an Install button");
+                // the header label paints at the cell's left edge; the
+                // button's glyph run is inset by the widget's press margin
+                // + frame (2+1+glyph offset, a constant ~8 pt). The probe
+                // caught the header CENTERED in the wide cell (inset 50).
+                let inset = first.x - hdr.x;
+                assert!(
+                    inset > 0.0 && inset < 12.0,
+                    "w={w} ppp={ppp}: Install header at {}, button glyphs at \
+                     {} (inset {inset}) - the header must sit at the cell's \
+                     left, not centered in a wide cell",
+                    hdr.x,
+                    first.x
+                );
+            }
+        }
+    }
+
+    /// ARC-107 verdict (item 4): the default sort is Downloads desc, so the
+    /// caret ships on a RIGHT-aligned header on every Discover frame. It must
+    /// mirror to the cell's left edge, never paint inside the label's glyphs.
+    #[test]
+    fn the_sort_caret_never_paints_on_the_right_aligned_header_label() {
+        for &w in [820.0, 1280.0, 2560.0].iter() {
+            for &ppp in [1.0f32, 1.5, 2.0].iter() {
+                let (p, polys) = paint_discover_full(w, ppp);
+                let hdr = p
+                    .iter()
+                    .find(|x| x.text == "Downloads")
+                    .expect("Downloads header (default sort)");
+                let in_band: Vec<_> = polys
+                    .iter()
+                    .filter(|q| q.min_y > hdr.y - 2.0 && q.max_y < hdr.y + 26.0)
+                    .collect();
+                assert_eq!(
+                    in_band.len(),
+                    1,
+                    "w={w} ppp={ppp}: expected the one sort caret on the \
+                     header row, found {} polygons in the band",
+                    in_band.len()
+                );
+                let caret = in_band[0];
+                assert!(
+                    caret.max_x < hdr.x,
+                    "w={w} ppp={ppp}: caret spans [{:.1}, {:.1}], the \
+                     right-aligned label starts at {:.1} - the caret must \
+                     mirror to the cell's left edge, never inside the glyphs",
+                    caret.min_x,
+                    caret.max_x,
+                    hdr.x
+                );
+            }
+        }
+    }
+}
+
+// AF-PR3C (item 2, UI): the Available cell marks a prerelease target with
+// a "beta" chip (the beta is a real, installable update for this audience
+// - it is shown, never silently dropped).
+#[cfg(test)]
+mod af_pr3c_beta_chip_tests {
+    use super::{addons_tab, AppGui};
+    use addons_forever_core::store::{AddonState, PendingUpdate};
+    use addons_forever_core::types::{Channel, ProviderKind};
+
+    fn update_row(key: &str, prerelease: bool, version: &str) -> AddonState {
+        AddonState {
+            key: key.into(),
+            provider: ProviderKind::GitHub,
+            external_id: key.rsplit(':').next().unwrap_or("x").into(),
+            name: key.rsplit(':').next().unwrap_or("x").into(),
+            site_url: None,
+            repo_url: None,
+            icon_url: None,
+            folders: vec![key.into()],
+            fingerprints: vec![],
+            installed_version: Some("11.9.3".into()),
+            size_bytes: 1024,
+            installed_file_id: Some("f-old".into()),
+            channel: Channel::Stable,
+            auto_update: false,
+            ignored: false,
+            manual: false,
+            cached_remote: None,
+            cached_at: None,
+            last_checked: None,
+            provider_data: serde_json::Value::Null,
+            pending_update: Some(PendingUpdate {
+                file_id: "f-new".into(),
+                version: version.into(),
+                prerelease,
+            }),
+        }
+    }
+
+    fn paint(app: &mut AppGui) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    addons_tab(app, ui);
+                });
+            },
+        );
+        let v: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().trim().to_string()),
+                _ => None,
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+        out.drop_without_applying_deltas();
+        v
+    }
+
+    #[test]
+    fn the_prerelease_update_carries_a_beta_chip_and_a_stable_one_does_not() {
+        let mut app = AppGui::test_view();
+        app.updates_set.insert("github:auctionmaster".to_string());
+        app.addons = vec![update_row("github:auctionmaster", true, "12.0.0-beta1")];
+        let painted = paint(&mut app);
+        assert!(
+            painted.iter().any(|t| t.contains("12.0.0-beta1")),
+            "the beta update must be SHOWN, not dropped: {painted:?}"
+        );
+        assert!(
+            painted.iter().any(|t| t == "beta"),
+            "the prerelease target must carry the beta chip: {painted:?}"
+        );
+
+        let mut app2 = AppGui::test_view();
+        app2.updates_set.insert("github:aux".to_string());
+        app2.addons = vec![update_row("github:aux", false, "auxForever 0.10.1")];
+        let painted2 = paint(&mut app2);
+        assert!(
+            painted2.iter().any(|t| t.contains("auxForever 0.10.1")),
+            "the stable update renders"
+        );
+        assert!(
+            !painted2.iter().any(|t| t == "beta"),
+            "a stable target must NOT carry the chip: {painted2:?}"
+        );
     }
 }

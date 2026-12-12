@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -36,6 +37,10 @@ pub struct ApplySummary {
     pub updated_keys: Vec<(String, Option<String>)>,
     /// `(key, error message)` per failed addon.
     pub failed: Vec<(String, String)>,
+    /// AF-UI2-C1 (AFUI-1b): the batch ended at a cooperative Stop boundary
+    /// (a GUI Stop during an apply): the remaining addons were not fetched.
+    /// The swap of the in-flight addon completed - Stop never lands mid-swap.
+    pub cancelled: bool,
 }
 
 fn now_unix() -> i64 {
@@ -465,8 +470,11 @@ pub async fn check_updates_fresh(
 /// the archive for an addon on disk (network in production, a temp file in
 /// tests) and returns its path; on success the store state is updated, on
 /// failure the addon is recorded and the run continues.
-#[allow(clippy::type_complexity)] // the progress sink needs the inline dyn type:
-                                  // a type alias with a named lifetime erases the higher-ranked FnMut(InstallProgress).
+#[allow(clippy::type_complexity)]
+// the progress sink needs the inline dyn type:
+// a type alias with a named lifetime erases the higher-ranked FnMut(InstallProgress).
+#[allow(clippy::too_many_arguments)] // the apply pipeline's sinks: progress,
+                                     // fetch, cancel, between-addon hook (AFUI-1b)
 pub(crate) async fn apply_updates_with(
     ctx: &AppCtx,
     store: &mut StateStore,
@@ -478,9 +486,20 @@ pub(crate) async fn apply_updates_with(
         &UpdateInfo,
         Box<dyn FnMut(InstallProgress) + Send>,
     ) -> BoxFuture<'static, Result<std::path::PathBuf>>,
+    cancel: &AtomicBool,
+    on_between: &mut dyn FnMut(),
 ) -> Result<ApplySummary> {
     let mut summary = ApplySummary::default();
     for info in infos {
+        // AF-UI2-C1 (AFUI-1b): cooperative Stop, BETWEEN addons only. The
+        // hook runs on the caller's side (the command loop forwards a queued
+        // `Cmd::Stop` into the cancel flag here); the per-addon swap is
+        // atomic, so the flag is checked at the boundary, never mid-swap.
+        on_between();
+        if cancel.load(Ordering::SeqCst) {
+            summary.cancelled = true;
+            break;
+        }
         // AF-IMP-2 ownership snapshot for AF-06/AF-08, taken per item: a
         // batch snapshot let a later item in the same run overwrite a folder
         // the previous item had just (re)registered for a different addon.
@@ -585,6 +604,12 @@ pub(crate) async fn apply_updates_with(
 }
 
 /// Download + install every listed update.
+///
+/// AF-UI2-C1 (AFUI-1b): `cancel` + `on_between` implement the cooperative
+/// Stop: the hook runs between addons (never mid-swap) and the flag ends the
+/// batch at the next boundary. Headless callers (the CLI) pass a flag that
+/// stays `false` and a no-op hook.
+#[allow(clippy::too_many_arguments)] // mirrors `apply_updates_with`'s seams (AFUI-1b)
 pub async fn apply_updates(
     ctx: &AppCtx,
     store: &mut StateStore,
@@ -593,6 +618,8 @@ pub async fn apply_updates(
     infos: &[UpdateInfo],
     addons_dir: &Path,
     on_progress: &mut (dyn FnMut(&str, &InstallProgress) + Send),
+    cancel: &AtomicBool,
+    on_between: &mut dyn FnMut(),
 ) -> Result<ApplySummary> {
     // AF-IMP-1: this is the download path (`download_zip` below), so the
     // offline checkbox must gate it here, exactly as `install::install` does.
@@ -615,7 +642,17 @@ pub async fn apply_updates(
             .await
         })
     };
-    apply_updates_with(ctx, store, infos, addons_dir, on_progress, &mut fetch).await
+    apply_updates_with(
+        ctx,
+        store,
+        infos,
+        addons_dir,
+        on_progress,
+        &mut fetch,
+        cancel,
+        on_between,
+    )
+    .await
 }
 
 /// The subset of available updates the user allowed to auto-update.
@@ -840,6 +877,8 @@ mod tests {
             &addons,
             &mut on_progress,
             &mut fetch,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut || {},
         )
         .await
         .unwrap();
@@ -847,6 +886,92 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert!(seen.contains(&0), "start event forwarded: {seen:?}");
         assert!(seen.contains(&100), "final event forwarded: {seen:?}");
+    }
+
+    /// AF-UI2-C1 (AFUI-1b): cooperative Stop BETWEEN addons. The GUI's Stop
+    /// reaches the command loop while `do_apply` is in flight; it flips the
+    /// per-job cancel flag between installs - never mid-swap (swaps are
+    /// atomic, AF-06). The batch ends at the next addon boundary.
+    #[tokio::test]
+    async fn cancel_between_addons_stops_the_batch_at_the_boundary() {
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        fn build_zip(name: &str, version: &str) -> Vec<u8> {
+            let mut z = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let opts = SimpleFileOptions::default();
+            z.start_file(format!("{name}/{name}.toc"), opts).unwrap();
+            z.write_all(
+                format!("## Title: {name}\n## Version: {version}\n## Interface: 16001\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+            z.finish().unwrap().into_inner()
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let addons = tmp.path().join("AddOns");
+        std::fs::create_dir_all(&addons).unwrap();
+
+        let mut store = StateStore::default();
+        store.upsert(state(ProviderKind::Curse, "1", &["First"]));
+        store.upsert(state(ProviderKind::Curse, "2", &["Second"]));
+        let infos = vec![
+            UpdateInfo {
+                key: "curse:1".into(),
+                name: "First".into(),
+                current: Some("1.0.0".into()),
+                target: file("fa", "1.2.0", 100),
+                version: "1.2.0".into(),
+            },
+            UpdateInfo {
+                key: "curse:2".into(),
+                name: "Second".into(),
+                current: Some("1.0.0".into()),
+                target: file("fb", "1.3.0", 100),
+                version: "1.3.0".into(),
+            },
+        ];
+        let zip_path = tmp.path().join("f.zip");
+        std::fs::write(&zip_path, build_zip("First", "1.2.0")).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls2 = calls.clone();
+        let mut fetch = move |_: &AddonState,
+                              _: &UpdateInfo,
+                              prog: Box<dyn FnMut(InstallProgress) + Send>|
+              -> BoxFuture<'static, Result<std::path::PathBuf>> {
+            let _ = prog;
+            calls2.fetch_add(1, Ordering::SeqCst);
+            let path = zip_path.clone();
+            Box::pin(async move { Ok(path) })
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        // the Stop lands WHILE the first addon installs: the flag flips
+        // during item 1, so the loop must stop before fetching item 2
+        let cancel_in = cancel.clone();
+        let mut on_progress = move |_: &str, p: &InstallProgress| {
+            if matches!(p, InstallProgress::Done) {
+                cancel_in.store(true, Ordering::SeqCst);
+            }
+        };
+        let summary = apply_updates_with(
+            &ctx(),
+            &mut store,
+            &infos,
+            &addons,
+            &mut on_progress,
+            &mut fetch,
+            &cancel,
+            &mut || {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.updated, 1, "the in-flight addon finishes");
+        assert!(summary.cancelled, "the batch reports the stop");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no fetch after the stop");
+        assert!(summary.failed.is_empty());
     }
 
     #[test]
@@ -1738,6 +1863,8 @@ mod tests {
             &infos,
             &addons,
             &mut |_, _| {},
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut || {},
         )
         .await;
         let err = res.expect_err("offline apply must be rejected");
@@ -1825,6 +1952,8 @@ mod tests {
             &addons,
             &mut |_, _| {},
             &mut fetch,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut || {},
         )
         .await
         .unwrap();
@@ -1916,6 +2045,8 @@ mod tests {
             &addons,
             &mut |_, _| {},
             &mut fetch,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut || {},
         )
         .await
         .unwrap();
@@ -1993,6 +2124,8 @@ mod tests {
             &addons,
             &mut |_, _| {},
             &mut fetch,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut || {},
         )
         .await
         .unwrap();

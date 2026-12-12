@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="360" font-family="system-ui, sans-serif" font-size="13">
+  <rect width="860" height="360" fill="#ffffff"/>
+  <text x="20" y="26" font-size="16" font-weight="bold">AF-PR3B item 1 — checkbox-to-name gap (computed from the gate probes; pr3b_checkbox_gap_tests)</text>
+
+  <!-- BEFORE -->
+  <text x="20" y="58" font-weight="bold" fill="#b00020">BEFORE (head 040d68c, owner report: "a tab in front of every addon name")</text>
+  <g transform="translate(20,70)">
+    <rect x="0" y="0" width="820" height="64" fill="#f2f3f5" stroke="#d8dbe0"/>
+    <rect x="2" y="24" width="14" height="14" fill="none" stroke="#555" stroke-width="1.6"/>
+    <text x="20" y="36" font-size="10" fill="#b00020">checkbox 14</text>
+    <rect x="24" y="24" width="44" height="14" fill="#f8c9c9"/>
+    <text x="26" y="36" font-size="10" fill="#7a0000">dead 44</text>
+    <rect x="68" y="24" width="7" height="14" fill="#e0b3ff"/>
+    <text x="150" y="36" font-size="10" fill="#7a0000">chip reservation 62 + gap 4</text>
+    <rect x="75" y="24" width="62" height="14" fill="#f8c9c9"/>
+    <rect x="137" y="24" width="4" height="14" fill="#e0b3ff"/>
+    <text x="141" y="36" font-weight="bold">BigWigs</text>
+    <text x="141" y="52" font-size="11" fill="#666">Casting bars, timers, HUD</text>
+    <line x1="16" y1="48" x2="141" y2="48" stroke="#b00020" stroke-width="1"/>
+    <text x="150" y="60" font-size="11" fill="#b00020">gap = 44 + 7 (col) + 62 (chip slot) + 4 = 117 pt</text>
+  </g>
+
+  <!-- AFTER -->
+  <text x="20" y="176" font-weight="bold" fill="#0a7a2f">AFTER (design::col::AUTO 22 = CHECK_W 21 + 1; chip moved behind the name, right-aligned)</text>
+  <g transform="translate(20,188)">
+    <rect x="0" y="0" width="820" height="64" fill="#f2f3f5" stroke="#d8dbe0"/>
+    <rect x="2" y="24" width="14" height="14" fill="none" stroke="#555" stroke-width="1.6"/>
+    <rect x="23" y="24" width="8" height="14" fill="#c9f2d4"/>
+    <text x="31" y="36" font-weight="bold">BigWigs</text>
+    <rect x="620" y="24" width="62" height="14" fill="#cfe6ff"/>
+    <text x="628" y="36" font-size="11" fill="#0b5cad">&#x21bb; Updating 3/12</text>
+    <text x="31" y="52" font-size="11" fill="#666">Casting bars, timers, HUD</text>
+    <line x1="16" y1="48" x2="31" y2="48" stroke="#0a7a2f" stroke-width="1"/>
+    <text x="31" y="62" font-size="11" fill="#0a7a2f">gap = AUTO 22 + ITEM_X 7 &#8722; CHECK_W 21 = 8 pt = space::L  (probe: gap &#8804; L at 820 / 1280 / 2560, both densities)</text>
+  </g>
+  <text x="20" y="290" fill="#444">Shared-left-x contract (ARC-92) kept: name and sub-line both paint at the cell's left x (0). The status chip</text>
+  <text x="20" y="308" fill="#444">no longer reserves 66 pt in front of the name; a chip that appears only costs name truncation at the right.</text>
+  <text x="20" y="336" font-size="11" fill="#888">values: design.rs tokens AUTO 22, CHECK_W 21, ITEM_X 7, BADGE_CHIP 62, space::L 8, S 4 — pr3b_checkbox_gap_tests, af_pr2a3_align_tests, main.rs token pins</text>
+</svg>

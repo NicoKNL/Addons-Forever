@@ -21,6 +21,12 @@ NPROC=$(nproc)
 
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
 mkdir -p dist
+# AF-PR3B (item 7) + AF-PR3C (item 5): render README + PRIVACY to dark
+# mode HTML (the same offline renderer the release pipeline uses); the two
+# HTML files ride every archive INSTEAD of the markdown variants.
+cargo build --release -p md2html
+cargo run --release -p md2html -- render docs/html-map.txt
+cargo run --release -p md2html -- check docs/html-map.txt
 # Only clean artifacts for the targets we are (re)building, so a partial
 # invocation does not wipe the other targets' archives.
 for t in "$@"; do rm -f "dist/addons-forever-$VERSION-$t-macos.zip" "dist/addons-forever-$VERSION-$t-macos.tar.gz" "dist/addons-forever-$VERSION-$t.zip" "dist/addons-forever-$VERSION-$t.tar.gz"; done
@@ -162,9 +168,11 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for doc in (f"dist/.bundle-{t}/Launch.command", f"dist/.bundle-{t}/MACOS-INSTALL.txt"):
         if os.path.exists(doc):
             z.write(doc, os.path.basename(doc))
-    for doc in ("README.md", "PRIVACY.md"):
+    # AF-PR3C (item 5): the HTML pair rides the archive root, NOT the
+    # markdown variants and no html/ tree
+    for doc in ("dist/payload/README.html", "dist/payload/PRIVACY.html"):
         if os.path.exists(doc):
-            z.write(doc, doc)
+            z.write(doc, os.path.basename(doc))
 with zipfile.ZipFile(out) as z:
     bad = z.testzip()
     assert bad is None, f"corrupt zip entry: {bad}"
@@ -173,7 +181,7 @@ print("  +", out, f"{os.path.getsize(out)/1e6:.1f} MB")
 # AddonsForever.app on expand (no zip-name renaming).
 targz = f"dist/addons-forever-{v}-{t}-macos.tar.gz"
 PY2
-      tar -C "dist/.bundle-$t" -czf "dist/addons-forever-$VERSION-$t-macos.tar.gz" AddonsForever.app Launch.command MACOS-INSTALL.txt
+      tar -C "dist/.bundle-$t" -czf "dist/addons-forever-$VERSION-$t-macos.tar.gz" AddonsForever.app Launch.command MACOS-INSTALL.txt -C "$PWD/dist/payload" README.html PRIVACY.html
       echo "  + dist/addons-forever-$VERSION-$t-macos.tar.gz"
       rm -rf "dist/.bundle-$t"
       ;;
@@ -187,15 +195,17 @@ if t.endswith("windows-gnu"):
 out = f"dist/addons-forever-{v}-{t}.zip"
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     z.write(src, os.path.basename(src))
-    for doc in ("README.md", "PRIVACY.md"):
+    # AF-PR3C (item 5): the HTML pair rides the archive root, NOT the
+    # markdown variants and no html/ tree
+    for doc in ("dist/payload/README.html", "dist/payload/PRIVACY.html"):
         if os.path.exists(doc):
-            z.write(doc, doc)
+            z.write(doc, os.path.basename(doc))
 print("  +", out, f"{os.path.getsize(out)/1e6:.1f} MB")
 PY
       ;;
     *)
       local out="dist/addons-forever-$VERSION-$t.tar.gz"
-      tar -czf "$out" -C "$dir" addons-forever -C "$PWD" README.md PRIVACY.md
+      tar -czf "$out" -C "$dir" addons-forever -C "$PWD/dist/payload" README.html PRIVACY.html
       echo "  + $out"
       ;;
   esac

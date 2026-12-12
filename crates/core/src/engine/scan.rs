@@ -502,7 +502,12 @@ pub fn apply_scan_report(store: &mut StateStore, report: &ScanReport, cfg: &AppC
             Some(f) => f.clone(),
             None => m.folders.clone(),
         };
-        let size_bytes = next_size(&report.folder_sizes, &folders);
+        // AF-PR3B (item 10): a measured folder set wins (the walk read the
+        // bytes NOW); an unmeasured set keeps the last known size (an
+        // offline report carries no sizes - a false 0 must not erase the
+        // size the last scan measured).
+        let size_bytes = next_size_opt(&report.folder_sizes, &folders)
+            .unwrap_or_else(|| old.map(|o| o.size_bytes).unwrap_or(0));
         next.insert(
             key.clone(),
             AddonState {
@@ -682,7 +687,19 @@ pub fn apply_scan_report(store: &mut StateStore, report: &ScanReport, cfg: &AppC
     }
 
     for key in survivors {
-        if let Some(state) = previous.remove(&key) {
+        if let Some(mut state) = previous.remove(&key) {
+            // AF-PR3B (item 10): the Size column. A kept row carried its
+            // PRE-scan size forever: the startup list is seeded from the
+            // ini (size unknown = 0), the local walk measured every
+            // folder on disk, and the row that survived the merge kept
+            // the 0 - "the size column never populates". The report knows
+            // these folders' bytes (the local stage measured them): a
+            // survivor whose folders are ALL covered by the report gets
+            // the fresh size; a report that did not measure them (an
+            // offline provider scan with no sizes) keeps the last known.
+            if let Some(sz) = next_size_opt(&report.folder_sizes, &state.folders) {
+                state.size_bytes = sz;
+            }
             next.insert(key, state);
         }
     }
@@ -739,22 +756,28 @@ pub fn apply_scan_report(store: &mut StateStore, report: &ScanReport, cfg: &AppC
     store.last_scan = Some(report.scanned_at);
 }
 
-fn next_size(sizes: &std::collections::BTreeMap<String, u64>, folders: &[String]) -> u64 {
-    folders
-        .iter()
-        .map(|f| {
-            sizes
-                .get(f)
-                .or_else(|| {
-                    sizes
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(f))
-                        .map(|(_, v)| v)
-                })
-                .copied()
-                .unwrap_or(0)
-        })
-        .sum()
+/// AF-PR3B (item 10): the size of `folders` (case-insensitive lookup) when
+/// EVERY folder is covered by the report; `None` when any is unmeasured,
+/// so a caller can keep the last known size instead of overwriting it
+/// with a false 0.
+fn next_size_opt(
+    sizes: &std::collections::BTreeMap<String, u64>,
+    folders: &[String],
+) -> Option<u64> {
+    let mut total = 0u64;
+    for f in folders {
+        let v = sizes
+            .get(f)
+            .or_else(|| {
+                sizes
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(f))
+                    .map(|(_, v)| v)
+            })
+            .copied()?;
+        total += v;
+    }
+    Some(total)
 }
 
 /// Filesystem watcher on the AddOns dir: debounced (1.5 s) create/modify/
@@ -2338,5 +2361,92 @@ mod tests {
             }
         }
         drop(handle); // Drop = stop, must not hang/panic
+    }
+
+    // AF-PR3B (review round 2, item 10): the Size column data path.
+    // "The size column never populates": the startup list is seeded from
+    // the ini (size unknown), the local walk measures every folder, and
+    // the merge kept the seeded 0 on surviving rows. The fix: the merge
+    // carries the fresh measured size onto survivors, and an unmeasured
+    // folder set keeps the last known size (never a false 0).
+
+    fn managed_row(folders: &[&str], size_bytes: u64) -> AddonState {
+        AddonState {
+            key: AddonState::key(ProviderKind::Curse, "2382"),
+            provider: ProviderKind::Curse,
+            external_id: "2382".into(),
+            name: "Alpha Addon".into(),
+            site_url: None,
+            repo_url: None,
+            icon_url: None,
+            folders: folders.iter().map(|f| f.to_string()).collect(),
+            fingerprints: vec![7],
+            installed_version: Some("1.0.0".into()),
+            size_bytes,
+            installed_file_id: None,
+            channel: crate::types::Channel::Stable,
+            auto_update: false,
+            ignored: false,
+            manual: false,
+            cached_remote: None,
+            cached_at: None,
+            last_checked: None,
+            provider_data: serde_json::Value::Null,
+            pending_update: None,
+        }
+    }
+
+    #[test]
+    fn the_local_stage_sizes_surviving_managed_rows() {
+        let (_tmp, addons) = fixture();
+        let folders = scan_folders(&addons, Flavor::Forever).unwrap();
+        let report = local_report(folders.clone());
+        let alpha = folders.iter().find(|f| f.name == "Alpha").unwrap();
+        assert!(alpha.size_bytes > 0, "a folder with a TOC measures > 0");
+
+        let mut store = StateStore::default();
+        let key = AddonState::key(ProviderKind::Curse, "2382");
+        store.addons.insert(key.clone(), managed_row(&["Alpha"], 0));
+        apply_scan_report(&mut store, &report, &AppConfig::default());
+        let row = store.addons.get(&key).unwrap();
+        assert_eq!(
+            row.size_bytes, alpha.size_bytes,
+            "the survivor merge carries the fresh on-disk size"
+        );
+    }
+
+    #[test]
+    fn an_unmeasured_folder_set_keeps_the_last_known_size() {
+        // `next_size_opt` is the coverage gate: partial coverage = None =
+        // keep the last known size (a report that did not measure a
+        // folder must not overwrite the bytes the last scan measured).
+        let mut sizes = std::collections::BTreeMap::new();
+        sizes.insert("Alpha".to_string(), 1024u64);
+        assert_eq!(next_size_opt(&sizes, &["Alpha".to_string()]), Some(1024));
+        assert_eq!(next_size_opt(&sizes, &["alpha".to_string()]), Some(1024));
+        assert_eq!(
+            next_size_opt(&sizes, &["Alpha".to_string(), "Beta".to_string()]),
+            None,
+            "an unmeasured folder must not read as 0 bytes"
+        );
+    }
+
+    #[test]
+    fn a_removed_addon_leaves_no_sized_row_behind() {
+        // The Size cache rides the row: removal drops the row (and its
+        // size) in the SAME merge - the size can never outlive the addon.
+        let (_tmp, addons) = fixture();
+        let folders = scan_folders(&addons, Flavor::Forever).unwrap();
+        let report = local_report(folders.clone());
+        let mut store = StateStore::default();
+        let key = AddonState::key(ProviderKind::Curse, "2382");
+        store
+            .addons
+            .insert(key.clone(), managed_row(&["NotOnDisk"], 555_555));
+        apply_scan_report(&mut store, &report, &AppConfig::default());
+        assert!(
+            !store.addons.contains_key(&key),
+            "a row whose folders are off disk is dropped with its cached size"
+        );
     }
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/gui"]
+members = ["crates/core", "crates/gui", "crates/md2html"]
 
 [workspace.package]
 version = "0.3.11"

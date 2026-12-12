@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="330" font-family="system-ui, sans-serif" font-size="13">
+  <rect width="900" height="330" fill="#ffffff"/>
+  <text x="20" y="26" font-size="16" font-weight="bold">AF-PR3C item 1 — addon names left-aligned again (text-start x from the real-paint gate probe)</text>
+
+  <!-- BEFORE -->
+  <text x="20" y="58" font-weight="bold" fill="#b00020">BEFORE (head 0dd118a, owner report: "the addon names are now center justified")</text>
+  <g transform="translate(20,70)">
+    <rect x="0" y="0" width="860" height="74" fill="#f2f3f5" stroke="#d8dbe0"/>
+    <text x="30" y="16" font-size="11" font-weight="bold">Addon</text>
+    <line x1="30" y1="20" x2="30" y2="66" stroke="#888" stroke-dasharray="3 3"/>
+    <text x="240" y="40" font-weight="bold" fill="#b00020" text-anchor="middle">AuctionMaster</text>
+    <rect x="30" y="26" width="420" height="20" fill="none" stroke="#b00020" stroke-dasharray="4 3"/>
+    <text x="462" y="40" font-size="11" fill="#b00020">name galley centered in the full-width slot (add_sized = centered_and_justified):</text>
+    <text x="462" y="56" font-size="11" fill="#b00020">text x 68.2 / 167.1 / 379.3 at w 820 / 1280 / 2560 — drifts with the column</text>
+    <text x="462" y="24" font-size="11" fill="#b00020">slot = the Addon cell (checkbox column made it full-width, ARC-103)</text>
+  </g>
+
+  <!-- AFTER -->
+  <text x="20" y="186" font-weight="bold" fill="#0a7a2f">AFTER (probe: name_and_sub_line_start_at_the_column_edge — 3 widths × 2 densities)</text>
+  <g transform="translate(20,198)">
+    <rect x="0" y="0" width="860" height="86" fill="#f2f3f5" stroke="#d8dbe0"/>
+    <text x="30" y="16" font-size="11" font-weight="bold">Addon</text>
+    <line x1="30" y1="20" x2="30" y2="78" stroke="#0a7a2f" stroke-width="1.2"/>
+    <text x="30" y="40" font-weight="bold">AuctionMaster</text>
+    <text x="30" y="58" font-size="11" fill="#666">AuctionMaster</text>
+    <rect x="620" y="30" width="62" height="16" fill="#cfe6ff"/>
+    <text x="626" y="42" font-size="10" fill="#0b5cad">Updating 2/4</text>
+    <text x="720" y="40" font-size="11" fill="#0a7a2f">name x = 38.0 (header x) at 820 / 1280 / 2560</text>
+    <text x="720" y="56" font-size="11" fill="#0a7a2f">sub-line x = 38.0 (shared left x, ARC-92 contract)</text>
+    <text x="720" y="72" font-size="11" fill="#0a7a2f">chip rides right, truncation only — left x never shifts</text>
+  </g>
+  <text x="20" y="306" fill="#444">Fix: the name slot allocates a left-aligned main axis (allocate_ui_with_layout, main_align Min) instead of</text>
+  <text x="20" y="322" fill="#444">Ui::add_sized's centered_and_justified child. Compact keeps the sub-line in the name's hover (AFUI-17).</text>
+</svg>

@@ -3,11 +3,16 @@
 # ad-hoc sign it. Run on macOS (uses the system codesign) or with rcodesign
 # installed (Linux cross builds).
 #
-# Usage: scripts/macos-bundle.sh <target-triple>   (e.g. aarch64-apple-darwin)
+# Usage: scripts/macos-bundle.sh <target-triple> [payload]
+#   payload: AF-PR3B (item 8) - stage the release PAYLOAD directory
+#   (dist/payload/) instead of building archives: the CI pipeline zips the
+#   payload exactly once (the release job), so a download is ONE extraction
+#   to the executable and its files (the double-zip fix). The default mode
+#   (archives in dist/) stays for the local build-release.sh flow.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-T="${1:?usage: macos-bundle.sh <target-triple>}"
+T="${1:?usage: macos-bundle.sh <target-triple> [payload]}"
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
 BIN="target/$T/release/addons-forever"
 [ -x "$BIN" ] || { echo "missing $BIN (build it first)"; exit 1; }
@@ -77,10 +82,27 @@ else
   echo "WARNING: no signing tool; the .app will not launch on Apple Silicon"
 fi
 
+if [ "${2:-}" = "payload" ]; then
+  # the CI leg: stage only (the release job produces the archives).
+  # AF-PR3C (item 5): the rendered README.html / PRIVACY.html are ALREADY
+  # in dist/payload (the md2html step runs before staging) - the payload
+  # is reset around the app tree, not over the docs.
+  payload="dist/payload"
+  mkdir -p "$payload"
+  find "$payload" -mindepth 1 -maxdepth 1 ! -name '*.html' -exec rm -rf {} + 2>/dev/null || true
+  mv "$base/AddonsForever.app" "$base/Launch.command" "$base/MACOS-INSTALL.txt" "$payload/"
+  echo "payload staged in $payload"
+  exit 0
+fi
+
 out="dist/addons-forever-$VERSION-$T-macos.zip"
 rm -f "$out"
 ( cd "$base" && zip -qryX "$OLDPWD/$out" AddonsForever.app Launch.command MACOS-INSTALL.txt )
-[ -f README.md ] && ( cd dist && zip -q "$out" ../README.md ) 2>/dev/null || true
+# AF-PR3C (item 5): the payload docs are the rendered HTML pair (the
+# markdown variants are not shipped in the payload)
+for doc in dist/payload/README.html dist/payload/PRIVACY.html; do
+  [ -f "$doc" ] && ( cd dist/payload && zip -q "$OLDPWD/$out" "$(basename "$doc")" ) 2>/dev/null || true
+done
 tar -C "$base" -czf "dist/addons-forever-$VERSION-$T-macos.tar.gz" AddonsForever.app Launch.command MACOS-INSTALL.txt
 rm -rf "$base"
 ls -la "$out"

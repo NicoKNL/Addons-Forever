@@ -611,9 +611,11 @@ pub async fn install(
 }
 
 /// The network-free half of [`install`]: verify, extract, detect, apply from
-/// a staged archive file.
+/// a staged archive file. AF-UI2-C3 (AFUI-19): public - a local `.zip`
+/// dropped onto the window installs through exactly this half (a file is
+/// already on disk; there is nothing to download).
 #[allow(clippy::too_many_arguments)] // full install context: dirs, meta, staged file, ownership map
-pub(crate) async fn install_from_zip_file(
+pub async fn install_from_zip_file(
     ctx: &AppCtx,
     addons_dir: &Path,
     _meta: &RemoteMeta,
