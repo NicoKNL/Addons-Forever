@@ -2564,26 +2564,35 @@ impl AppGui {
                     let pad = ui.spacing().button_padding.x;
                     let arrow_w = ui.spacing().icon_width + 6.0;
                     // the guide's 238-point selector at 1440 (never below the
-                    // label + icon + arrow the widget itself needs)
-                    let need = 2.0 * pad + globe + 10.0 + text_w + 12.0 + arrow_w + 6.0;
-                    let w = need
+                    // label + icon + arrow the widget itself needs); in the
+                    // compact band the well clamps to the remaining space,
+                    // never over the tab strip
+                    let need = 2.0 * pad + globe + 16.0 + text_w + 12.0 + arrow_w + 6.0;
+                    let want = need
                         .max(crate::skin::geom::SELECTOR_W * (self.cfg.ui.scale * 0.6).min(1.0));
-                    let mut rect = ui.available_rect_before_wrap();
+                    let area = ui.available_rect_before_wrap();
+                    let w = want.min(area.width().max(want * 0.5));
+                    let roomy = w >= need; // the globe lane only when it fits
+                    let mut rect = area;
                     rect.min.x = (rect.max.x - w).max(rect.min.x);
-                    rect.max = rect.min + egui::vec2(w, ch);
+                    rect.max.x = rect.min.x + w;
+                    rect.max.y = rect.min.y + ch;
                     crate::skin::ctl::paint_face(ui, crate::skin::ctl::Part::Steel, rect, false);
                     let tex = crate::skin::textures(ui.ctx());
                     // the ComboBox centers the selected label; the painted
                     // globe sits just LEFT of that centered text (never under
-                    // the glyphs) on a small brass slot frame
-                    let gs = egui::Rect::from_center_size(
-                        egui::pos2(
-                            rect.center().x - text_w / 2.0 - 8.0 - globe / 2.0,
-                            rect.center().y,
-                        ),
-                        egui::vec2(globe, globe),
-                    );
-                    tex.paint_icon(ui.painter(), gs, "globe", egui::Color32::WHITE);
+                    // the glyphs) on a small brass slot frame - and only
+                    // when the clamped well has room for the lane
+                    if roomy {
+                        let gs = egui::Rect::from_center_size(
+                            egui::pos2(
+                                rect.center().x - text_w / 2.0 - 14.0 - globe / 2.0,
+                                rect.center().y,
+                            ),
+                            egui::vec2(globe, globe),
+                        );
+                        tex.paint_icon(ui.painter(), gs, "globe", egui::Color32::WHITE);
+                    }
                     // the selector's own dropdown arrow (the guide: arrows are
                     // drawn separately), brass on the steel field
                     let ax = rect.max.x - ui.spacing().button_padding.x - arrow_w * 0.5;
@@ -3344,7 +3353,16 @@ impl AppGui {
             },
             scale,
         );
-        let font = crate::skin::font::tab();
+        let font = if compact {
+            // the compact band shrinks the tab face the way the mockup does
+            // (33-pt tab, 24-pt icon: the 19-pt heading face rides at ~13)
+            egui::FontId {
+                size: crate::skin::font::TAB_PT * 0.69,
+                ..crate::skin::font::tab()
+            }
+        } else {
+            crate::skin::font::tab()
+        };
         let labels = [
             (Tab::Addons, Tab::Addons.label(), "backpack"),
             (Tab::Discover, Tab::Discover.label(), "compass"),
@@ -3399,8 +3417,9 @@ impl AppGui {
                 // the icon zone (margin + slot + gap). The button centers
                 // its galley, so the tab's width keeps that centered text
                 // clear of the icon: w = text + 2 x the zone.
-                let pad = tabs::row_height_at(12.0, scale);
-                let zone = pad + icon_sz + tabs::row_height_at(10.0, scale);
+                let pad = tabs::row_height_at(if compact { 7.0 } else { 12.0 }, scale);
+                let zone =
+                    pad + icon_sz + tabs::row_height_at(if compact { 6.0 } else { 10.0 }, scale);
                 let w = text_w + 2.0 * zone;
                 let mut rect = ui.available_rect_before_wrap();
                 rect.max = rect.min + egui::vec2(w, h);

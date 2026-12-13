@@ -2955,6 +2955,9 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     let mut reg: Vec<(egui::Id, String)> = Vec::new();
     // AF-P3-b spec 7: Discover sort save request, sent after the borrow ends.
     let mut dsort_save: Option<(usize, bool)> = None;
+    // ARC-124 phase 4: the vanilla skin drives the Discover chrome (02/03).
+    // Dark-only (the frame's `skin_on`); Light keeps the classic widgets.
+    let skin = app.skin_on;
 
     {
         let d = &mut app.discover;
@@ -2964,33 +2967,118 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
             // AF-PR3B (item 4): the toolbar's shared label column (the
             // combo occupies it; the URL row's label mirrors the width -
             // the two fields share one left x)
-            egui::ComboBox::from_id_salt("disc-provider")
-                .width(crate::design::col::DISCOVER_LABEL_W)
-                .selected_text(d.provider.label())
-                .show_ui(ui, |ui| {
-                    ui.label(egui::RichText::new("searchable sources").weak().small());
-                    for p in [
-                        ProviderKind::Curse,
-                        ProviderKind::WowUpHub,
-                        ProviderKind::Tukui,
-                    ] {
-                        ui.selectable_value(&mut d.provider, p, p.label());
-                    }
-                });
+            if skin {
+                // ARC-124: the steel combo face + the separately-drawn brass
+                // arrow behind the SAME ComboBox (same id, same popup, same
+                // keyboard semantics; the popup's own visuals come from the
+                // global style, so the strip cannot leak into it).
+                let rect = {
+                    let mut r = ui.available_rect_before_wrap();
+                    r.max = r.min
+                        + egui::vec2(
+                            crate::design::col::DISCOVER_LABEL_W,
+                            crate::design::control::HEIGHT,
+                        );
+                    r
+                };
+                crate::skin::ctl::combo_face(ui, rect);
+                let saved = crate::skin::ctl::push_strip(ui, crate::skin::ink::IVORY);
+                let resp = egui::ComboBox::from_id_salt("disc-provider")
+                    .width(crate::design::col::DISCOVER_LABEL_W)
+                    .icon(|ui, _rect, _vis, _open| {
+                        let _ = ui;
+                    })
+                    .selected_text(
+                        egui::RichText::new(d.provider.label()).color(crate::skin::ink::IVORY),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.label(egui::RichText::new("searchable sources").weak().small());
+                        for p in [
+                            ProviderKind::Curse,
+                            ProviderKind::WowUpHub,
+                            ProviderKind::Tukui,
+                        ] {
+                            ui.selectable_value(&mut d.provider, p, p.label());
+                        }
+                    });
+                crate::skin::ctl::pop_strip(ui, saved);
+                if resp.response.has_focus() {
+                    crate::skin::paint_focus_ring(ui.painter(), rect, 2.0);
+                }
+                if resp.response.hovered() {
+                    crate::skin::paint_hover_rim(ui.painter(), rect);
+                }
+            } else {
+                egui::ComboBox::from_id_salt("disc-provider")
+                    .width(crate::design::col::DISCOVER_LABEL_W)
+                    .selected_text(d.provider.label())
+                    .show_ui(ui, |ui| {
+                        ui.label(egui::RichText::new("searchable sources").weak().small());
+                        for p in [
+                            ProviderKind::Curse,
+                            ProviderKind::WowUpHub,
+                            ProviderKind::Tukui,
+                        ] {
+                            ui.selectable_value(&mut d.provider, p, p.label());
+                        }
+                    });
+            }
             let bw = crate::design::col::DISCOVER_ACTION_W;
             let w = (ui.available_width() - bw - ui.spacing().item_spacing.x).max(160.0);
-            let resp = ui.add_sized(
-                [w, 30.0],
-                egui::TextEdit::singleline(&mut d.query).hint_text("search addons…"),
-            );
+            let resp = if skin {
+                // the recessed query well + the brass magnifier (the mockup's
+                // field ornament; no accelerator chip on this one)
+                let rect = {
+                    let mut r = ui.available_rect_before_wrap();
+                    r.max = r.min + egui::vec2(w, 30.0);
+                    r
+                };
+                crate::skin::ctl::paint_face(ui, crate::skin::ctl::Part::Inset, rect, false);
+                let saved = crate::skin::ctl::push_strip(ui, crate::skin::ink::IVORY);
+                let resp = ui.add_sized(
+                    [w, 30.0],
+                    egui::TextEdit::singleline(&mut d.query)
+                        .hint_text("search addons…")
+                        .margin(egui::Margin {
+                            left: 26,
+                            right: 8,
+                            top: 4,
+                            bottom: 4,
+                        }),
+                );
+                crate::skin::ctl::pop_strip(ui, saved);
+                crate::skin::ctl::field_ornaments(ui, rect, "");
+                if resp.has_focus() {
+                    crate::skin::paint_focus_ring(ui.painter(), rect, 2.0);
+                }
+                resp
+            } else {
+                ui.add_sized(
+                    [w, 30.0],
+                    egui::TextEdit::singleline(&mut d.query).hint_text("search addons…"),
+                )
+            };
             reg.push((resp.id, d.query.clone()));
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let clicked = ui
-                .add_sized(
+            let clicked = if skin {
+                crate::skin::ctl::button_at(
+                    ui,
+                    crate::skin::ctl::Part::Crimson,
+                    "Search",
+                    &crate::skin::font::action(),
+                    crate::skin::ink::IVORY,
+                    egui::vec2(bw, 30.0),
+                    true,
+                    None,
+                )
+                .clicked()
+            } else {
+                ui.add_sized(
                     [bw, 30.0],
                     egui::Button::new(egui::RichText::new("Search").strong()),
                 )
-                .clicked();
+                .clicked()
+            };
             if (clicked || enter) && d.query.trim().len() >= 2 {
                 d.searching = true;
                 d.page = 0;
@@ -3008,23 +3096,110 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
             // the provider combo above, and Install shares the Search
             // button's width (the field and the button columns of the two
             // rows align: one grid, not two toolbars)
-            ui.add_sized(
-                [crate::design::col::DISCOVER_LABEL_W, crate::design::control::HEIGHT],
-                egui::Label::new(egui::RichText::new("Install from URL:").weak()),
+            let label_col = egui::vec2(
+                crate::design::col::DISCOVER_LABEL_W,
+                crate::design::control::HEIGHT,
             );
+            if skin {
+                // the mockup's chain-link mark in the label's left gutter:
+                // the SAME box the classic path allocates (the cursor steps
+                // by label_col exactly); the live text is the SAME string,
+                // inset by the mark's lane
+                let rect = {
+                    let mut r = ui.available_rect_before_wrap();
+                    r.max = r.min + label_col;
+                    r
+                };
+                ui.advance_cursor_after_rect(rect);
+                let text_rect = egui::Rect::from_min_max(
+                    egui::pos2(rect.min.x + 22.0, rect.min.y),
+                    rect.max,
+                );
+                let mut l = egui::Layout::top_down(egui::Align::LEFT);
+                l.main_align = egui::Align::Center;
+                ui.scope_builder(
+                    egui::UiBuilder {
+                        max_rect: Some(text_rect),
+                        layout: Some(l),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new("Install from URL:").weak())
+                                .selectable(false),
+                        );
+                    },
+                );
+                let tex = crate::skin::textures(ui.ctx());
+                let isz = 14.0f32.min(label_col.y * 0.5);
+                tex.paint_mark(
+                    ui.painter(),
+                    egui::Rect::from_center_size(
+                        egui::pos2(rect.min.x + 8.0 + isz / 2.0, rect.center().y),
+                        egui::vec2(isz, isz),
+                    ),
+                    "chain",
+                    crate::skin::ink::PROVIDER,
+                );
+            } else {
+                ui.add_sized(
+                    label_col,
+                    egui::Label::new(egui::RichText::new("Install from URL:").weak()),
+                );
+            }
             let bw = crate::design::col::DISCOVER_ACTION_W;
             let w = (ui.available_width() - bw - ui.spacing().item_spacing.x).max(160.0);
-            let resp = ui.add_sized(
-                [w, 30.0],
-                egui::TextEdit::singleline(&mut d.url).hint_text(
-                    "github.com/owner/repo  ·  curseforge.com/wow/addons/<slug>  ·  wowinterface.com/downloads/info1234  ·  Tukui slug  ·  direct .zip URL",
-                ),
-            );
+            let resp = if skin {
+                let rect = {
+                    let mut r = ui.available_rect_before_wrap();
+                    r.max = r.min + egui::vec2(w, 30.0);
+                    r
+                };
+                crate::skin::ctl::paint_face(
+                    ui,
+                    crate::skin::ctl::Part::Inset,
+                    rect,
+                    false,
+                );
+                let saved = crate::skin::ctl::push_strip(ui, crate::skin::ink::IVORY);
+                let resp = ui.add_sized(
+                    [w, 30.0],
+                    egui::TextEdit::singleline(&mut d.url).hint_text(
+                        "github.com/owner/repo  ·  curseforge.com/wow/addons/<slug>  ·  wowinterface.com/downloads/info1234  ·  Tukui slug  ·  direct .zip URL",
+                    ),
+                );
+                crate::skin::ctl::pop_strip(ui, saved);
+                if resp.has_focus() {
+                    crate::skin::paint_focus_ring(ui.painter(), rect, 2.0);
+                }
+                resp
+            } else {
+                ui.add_sized(
+                    [w, 30.0],
+                    egui::TextEdit::singleline(&mut d.url).hint_text(
+                        "github.com/owner/repo  ·  curseforge.com/wow/addons/<slug>  ·  wowinterface.com/downloads/info1234  ·  Tukui slug  ·  direct .zip URL",
+                    ),
+                )
+            };
             reg.push((resp.id, d.url.clone()));
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.add_sized([bw, 30.0], egui::Button::new("Install")).clicked() || enter)
-                && !d.url.trim().is_empty()
-            {
+            let install_clicked = if skin {
+                crate::skin::ctl::button_at(
+                    ui,
+                    crate::skin::ctl::Part::Steel,
+                    "Install",
+                    &crate::skin::font::action(),
+                    crate::skin::ink::GOLD,
+                    egui::vec2(bw, 30.0),
+                    !d.url.trim().is_empty(),
+                    None,
+                )
+                .clicked()
+            } else {
+                ui.add_sized([bw, 30.0], egui::Button::new("Install"))
+                    .clicked()
+            };
+            if (install_clicked || enter) && !d.url.trim().is_empty() {
                 // AF-UI2-C1 (AFUI-1a): installs arm the apply phase.
                 app.applying.start(1);
                 cmds.push(Cmd::InstallUrl(d.url.trim().to_string()));
@@ -3045,7 +3220,11 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 // AF-UI2-C3 (A-10): named - the label beside it is text
                 let sp = ui.spinner();
                 set_a11y_label(&sp, egui::Role::Status, true, "working: search".into());
-                ui.weak("loading all results…");
+                if skin {
+                    ui.colored_label(crate::skin::ink::VALUE, "loading all results…");
+                } else {
+                    ui.weak("loading all results…");
+                }
             } else if !d.items.is_empty() {
                 // AF-P3-b spec 4: a capped fetch says "showing N of M" (the
                 // provider total when it reports one, the cap when it does
@@ -3055,6 +3234,13 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                     d.total as usize > d.items.len() || d.items.len() >= crate::worker::SEARCH_CAP;
                 if capped {
                     ui.weak(egui::RichText::new(txt).color(tone(ui, Tone::Warn)));
+                } else if skin {
+                    // 03: the live results line in the skin's value ink
+                    ui.label(
+                        egui::RichText::new(txt)
+                            .color(crate::skin::ink::VALUE)
+                            .strong(),
+                    );
                 } else {
                     ui.weak(txt);
                 }
@@ -3087,24 +3273,88 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
         if items.is_empty() && !d.searching {
             let mut cta_search: Option<String> = None;
-            ui.vertical_centered(|ui| {
+            if skin {
+                // 02: the empty-state panel is the landscape, not a flat
+                // block (the guide: draw discover.png into the panel at
+                // full width, the guide's vertical crop; the navy wash
+                // fades toward the middle behind the text). The landscape
+                // belongs to the INITIAL empty state only - a no-match
+                // search keeps the plain dark field with the keyline.
+                let panel = ui.available_rect_before_wrap();
+                if d.query.trim().is_empty() {
+                    crate::skin::ctl::landscape_panel(ui, panel, true);
+                } else {
+                    crate::skin::ctl::paint_table_ground(ui, panel);
+                    crate::skin::ctl::panel_frame(ui, panel);
+                }
+            }
+            // 02: the skinned empty state rides the mockup's left text
+            // column (the landscape is behind it); the classic path keeps the
+            // centered stack. SAME widgets, SAME strings, SAME order.
+            let col_w = {
+                let panel_w = ui.available_width();
+                (panel_w * 0.46).clamp(280.0, 560.0)
+            };
+            let mut build = |ui: &mut egui::Ui| {
                 ui.add_space(crate::design::space::SECTION_TOP);
-                ui.add(art(ui.ctx(), ART_EMPTY_DISCOVER, "bytes://empty-discover.png", 96.0, 96.0));
+                if skin {
+                    // the mockup's medallion: the atlas's Discover lens on
+                    // the brass ring with the beaded gold rules (the same
+                    // icon language as the tab strip)
+                    let center = egui::pos2(
+                        ui.available_rect_before_wrap().min.x + 52.0,
+                        ui.available_rect_before_wrap().min.y + 52.0,
+                    );
+                    let box_r = egui::Rect::from_center_size(center, egui::vec2(104.0, 104.0));
+                    ui.advance_cursor_after_rect(box_r);
+                    crate::skin::ctl::medallion_with(ui.ctx(), ui.painter(), center, 44.0, "lens");
+                } else {
+                    ui.add(art(
+                        ui.ctx(),
+                        ART_EMPTY_DISCOVER,
+                        "bytes://empty-discover.png",
+                        96.0,
+                        96.0,
+                    ));
+                }
                 ui.add_space(crate::design::space::M);
-                ui.label(if d.query.trim().is_empty() {
+                let empty_msg = if d.query.trim().is_empty() {
                     "Pick a source, type a name and press Search. Results are filtered to addons that support WoW: Forever."
                 } else {
                     "No results. Try different keywords, a spellcheck pass, or another source."
-                });
+                };
+                if skin {
+                    // ivory over the wash (the mockup's body line)
+                    ui.label(
+                        egui::RichText::new(empty_msg)
+                            .color(crate::skin::ink::IVORY)
+                            .size(crate::design::r#type::BODY_PT),
+                    );
+                } else {
+                    ui.label(empty_msg);
+                }
                 // AF-UI2-P1 (P2-8): the empty state offers a way out - a
                 // ghost/outline CTA that fills the query with a known-good
                 // term and runs the search (the primary Search verb stays on
                 // the bar; this is the second-order exit)
                 ui.add_space(crate::design::space::L);
-                let cta = ui.button(format!(
-                    "Try \u{201c}{}\u{201d}",
-                    discover_suggestion()
-                ));
+                let cta_label = format!("Try \u{201c}{}\u{201d}", discover_suggestion());
+                let cta = if skin {
+                    // the lacquer-red suggestion verb (02)
+                    crate::skin::ctl::button(
+                        ui,
+                        crate::skin::ctl::Part::Crimson,
+                        &cta_label,
+                        &crate::skin::font::action(),
+                        crate::skin::ink::IVORY,
+                        32.0,
+                        14.0,
+                        true,
+                        None,
+                    )
+                } else {
+                    ui.button(cta_label)
+                };
                 set_a11y_label(
                     &cta,
                     egui::Role::Button,
@@ -3119,7 +3369,18 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                     cta_search = Some(discover_suggestion().to_string());
                 }
                 ui.add_space(crate::design::space::SECTION_TOP);
-            });
+            };
+            if skin {
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() * 0.055).max(24.0));
+                    ui.vertical(|ui| {
+                        ui.set_width(col_w);
+                        build(ui);
+                    });
+                });
+            } else {
+                ui.vertical_centered(|ui| build(ui));
+            }
             if let Some(q) = cta_search {
                 d.query = q.clone();
                 d.searching = true;
@@ -3194,6 +3455,34 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 app.discover_fitted = true;
             }
             let mut ddrag = [0.0f32; 5];
+            // ARC-124 phase 4: the skinned results panel (03) - the solid
+            // table ground, the bronze head band with the live labels riding
+            // above it, the mockup's panel keyline, and the guide's row
+            // stripes. All painted BEFORE the builder borrows `ui` on the
+            // same insertion-ordered layer (the addons table's pattern).
+            let saved_faint = if skin {
+                let avail = ui.available_rect_before_wrap();
+                crate::skin::ctl::paint_table_ground(ui, avail);
+                let band = egui::Rect::from_min_size(
+                    avail.min,
+                    egui::vec2(avail.width(), table_header_height(app.cfg.ui.scale) + 1.0),
+                );
+                let mut boundaries = Vec::with_capacity(dw.len());
+                let mut x = avail.min.x;
+                for cw in dw.iter() {
+                    x += cw;
+                    boundaries.push(x);
+                }
+                crate::skin::ctl::table_head_band(ui, band, &boundaries, app.cfg.ui.scale);
+                crate::skin::ctl::panel_frame(ui, avail);
+                let v = ui.visuals_mut();
+                let saved = (v.faint_bg_color, v.selection.bg_fill);
+                v.faint_bg_color = crate::skin::ink::ROW_ODD;
+                v.selection.bg_fill = crate::skin::ink::SEL_LEFT;
+                Some(saved)
+            } else {
+                None
+            };
             TableBuilder::new(ui)
                 .striped(true)
                 .id_salt("discover-table")
@@ -3366,11 +3655,41 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                                 } else {
                                     ui.horizontal(|ui| {
                                         if is_installed {
-                                            ui.weak("installed");
+                                            if skin {
+                                                // the mockup's green "installed"
+                                                // state word (a check bullet + the
+                                                // update-green ink on the SAME label)
+                                                let lbl = ui.label(
+                                                    egui::RichText::new("installed")
+                                                        .color(crate::skin::ink::UPDATE)
+                                                        .strong(),
+                                                );
+                                                let r = 7.5f32;
+                                                crate::skin::ctl::check_bullet(
+                                                    ui,
+                                                    egui::pos2(
+                                                        lbl.rect.min.x - r - 4.0,
+                                                        lbl.rect.center().y,
+                                                    ),
+                                                    r,
+                                                );
+                                            } else {
+                                                ui.weak("installed");
+                                            }
                                         } else {
                                             // AF-UI2-C3 (A-11): the button
                                             // names its target
-                                            let install = ui.button("Install");
+                                            let install = if skin {
+                                                crate::skin::ctl::row_verb(
+                                                    ui,
+                                                    crate::skin::ctl::Part::Update,
+                                                    "Install",
+                                                    crate::skin::ink::IVORY,
+                                                    true,
+                                                )
+                                            } else {
+                                                ui.button("Install")
+                                            };
                                             set_a11y_label(
                                                 &install,
                                                 egui::Role::Button,
@@ -3404,18 +3723,62 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                                                 // rides the accessible node)
                                                 let icon_only =
                                                     web_icon_only(ui.ctx().viewport_rect().width());
-                                                let web = ui.add(egui::Button::new(
-                                                    egui::RichText::new(if icon_only {
-                                                        "\u{1F310}"
+                                                let web = if skin {
+                                                    // the neutral slim verb on the
+                                                    // same box the classic path
+                                                    // allocates; in the narrow
+                                                    // band the painted globe mark
+                                                    // stands in for the glyph
+                                                    // (the a11y name is the same)
+                                                    if icon_only {
+                                                        let f = egui::FontId::new(
+                                                            crate::design::r#type::SMALL_PT + 3.0,
+                                                            egui::FontFamily::Proportional,
+                                                        );
+                                                        let size = {
+                                                            let g = ui.fonts_mut(|fnt| {
+                                                                fnt.layout_no_wrap(
+                                                                    "\u{1F310}".to_string(),
+                                                                    f,
+                                                                    crate::skin::ink::IVORY,
+                                                                )
+                                                            });
+                                                            g.size()
+                                                                + 2.0 * ui.spacing().button_padding
+                                                        };
+                                                        crate::skin::ctl::button_at(
+                                                            ui,
+                                                            crate::skin::ctl::Part::Slim,
+                                                            "",
+                                                            &egui::FontId::default(),
+                                                            crate::skin::ink::GOLD,
+                                                            size,
+                                                            true,
+                                                            Some("globe"),
+                                                        )
                                                     } else {
-                                                        "Web"
-                                                    })
-                                                    .size(if icon_only {
-                                                        crate::design::r#type::SMALL_PT + 3.0
-                                                    } else {
-                                                        crate::design::r#type::SMALL_PT
-                                                    }),
-                                                ));
+                                                        crate::skin::ctl::row_verb(
+                                                            ui,
+                                                            crate::skin::ctl::Part::Slim,
+                                                            "Web",
+                                                            crate::skin::ink::GOLD,
+                                                            true,
+                                                        )
+                                                    }
+                                                } else {
+                                                    ui.add(egui::Button::new(
+                                                        egui::RichText::new(if icon_only {
+                                                            "\u{1F310}"
+                                                        } else {
+                                                            "Web"
+                                                        })
+                                                        .size(if icon_only {
+                                                            crate::design::r#type::SMALL_PT + 3.0
+                                                        } else {
+                                                            crate::design::r#type::SMALL_PT
+                                                        }),
+                                                    ))
+                                                };
                                                 set_a11y_label(
                                                     &web,
                                                     egui::Role::Button,
@@ -3443,6 +3806,13 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                         },
                     );
                 });
+            // ARC-124: drop the discover table's skinned stripe/wash scope
+            // right after the build so nothing downstream inherits it.
+            if let Some(saved) = saved_faint {
+                let v = ui.visuals_mut();
+                v.faint_bg_color = saved.0;
+                v.selection.bg_fill = saved.1;
+            }
             for (i, &dx) in ddrag.iter().enumerate() {
                 if dx == 0.0 || dscale <= 0.0 {
                     continue;
@@ -3556,13 +3926,67 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     // actions run on the FINAL form, below.
     let dirty_n = settings_dirty_count(&form, &cfg_snapshot);
     let dark = ui.visuals().dark_mode;
+    // ARC-124 phase 4: the vanilla skin drives the Settings panels (04);
+    // Dark-only, Light keeps the classic stacked form untouched.
+    let skin = app.skin_on;
     let mut save_now = false;
     let mut revert_now = false;
     egui::Panel::bottom("settings-actions").show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.weak(dirty_state_text(dirty_n));
+            if skin {
+                // the guide's saved/dirty state word (green check + gold
+                // diamond on the SAME live label; warn ink when unsaved)
+                let mut dirty_txt = dirty_state_text(dirty_n);
+                if skin && dirty_n == 0 {
+                    // the check paints in the label's left gutter
+                    dirty_txt = format!("  {dirty_txt}");
+                }
+                let lbl = ui.label(
+                    egui::RichText::new(dirty_txt)
+                        .color(if dirty_n == 0 {
+                            crate::skin::ink::UPDATE
+                        } else {
+                            tone(ui, Tone::Warn)
+                        })
+                        .strong(),
+                );
+                if dirty_n == 0 {
+                    crate::skin::ctl::check_bullet(
+                        ui,
+                        egui::pos2(lbl.rect.min.x + 8.0, lbl.rect.center().y),
+                        7.0,
+                    );
+                }
+                let ini = ui.label(
+                    egui::RichText::new("addons-forever.ini")
+                        .color(crate::skin::ink::FOLDER)
+                        .small(),
+                );
+                crate::skin::ctl::diamond(
+                    ui.painter(),
+                    egui::pos2(lbl.rect.max.x + 10.0, ini.rect.center().y),
+                    2.4,
+                    crate::skin::ink::GOLD,
+                );
+            } else {
+                ui.weak(dirty_state_text(dirty_n));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let save = ui.add(primary_button("Save settings", DIALOG_ACTION_MIN_H, dark));
+                let save = if skin {
+                    crate::skin::ctl::button_rtl(
+                        ui,
+                        crate::skin::ctl::Part::Crimson,
+                        "Save settings",
+                        &crate::skin::font::action(),
+                        crate::skin::ink::IVORY,
+                        DIALOG_ACTION_MIN_H,
+                        12.0,
+                        true,
+                        Some("save"),
+                    )
+                } else {
+                    ui.add(primary_button("Save settings", DIALOG_ACTION_MIN_H, dark))
+                };
                 set_a11y_label(
                     &save,
                     egui::Role::Button,
@@ -3576,9 +4000,23 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 if save.clicked() {
                     save_now = true;
                 }
-                let revert = ui.add(
-                    egui::Button::new("Revert").min_size(egui::vec2(0.0, DIALOG_ACTION_MIN_H)),
-                );
+                let revert = if skin {
+                    crate::skin::ctl::button_rtl(
+                        ui,
+                        crate::skin::ctl::Part::Steel,
+                        "Revert",
+                        &crate::skin::font::action(),
+                        crate::skin::ink::GOLD,
+                        DIALOG_ACTION_MIN_H,
+                        12.0,
+                        true,
+                        None,
+                    )
+                } else {
+                    ui.add(
+                        egui::Button::new("Revert").min_size(egui::vec2(0.0, DIALOG_ACTION_MIN_H)),
+                    )
+                };
                 set_a11y_label(&revert, egui::Role::Button, true, "Revert".into());
                 revert
                     .clone()
@@ -3590,362 +4028,130 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         });
     });
 
+    let snapshot_ref = cfg_snapshot.clone();
+    let mut sx = SettingsCtx {
+        form: &mut form,
+        snapshot: &snapshot_ref,
+        cmds: &mut cmds,
+        app_version: app_version.clone(),
+        data_dir: data_dir.clone(),
+        update_repo: update_repo.clone(),
+        self_update_info: self_update_info.clone(),
+        app_update_available: app_update_available.clone(),
+    };
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-        ui.group(|ui| {
-            ui.heading("WoW client");
-            egui::Grid::new("set-paths").num_columns(3).spacing([8.0, 6.0]).show(ui, |ui| {
-                ui.label("AddOns folder");
-                let mut dir_txt = form.app.addons_dir.clone().unwrap_or_default();
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut dir_txt)
-                        .desired_width(crate::design::form::FIELD_W)
-                        .hint_text(addons_forever_core::config::addons_dir_example()),
-                );
-                // AF-PR3B (item 2): the field's text for the copy shortcut
-                app.register_field_text(r.id, &dir_txt);
-                if r.changed() {
-                    form.app.addons_dir = Some(dir_txt);
+            // ARC-124 (04): the mockup's grid - the full-width client panel,
+            // two pairs of side-by-side panels, then the full-width portable
+            // setup (the guide: "two columns when they fit, else single
+            // scrolling column"). The classic layout (Light theme) keeps the
+            // stacked groups exactly as they shipped.
+            let pair = skin && ui.available_width() >= 1330.0;
+            let half = if pair {
+                (ui.available_width() - 12.0) / 2.0
+            } else {
+                0.0
+            };
+            // the stacked skin layout pins the panels to the full content
+            // width (the mockup's rows); the classic path never sizes frames
+            let full = if skin {
+                Some(ui.available_width())
+            } else {
+                None
+            };
+            let gap = |ui: &mut egui::Ui| {
+                if skin {
+                    ui.add_space(12.0);
                 }
-                // AF-P3-c spec 1: the native folder picker used to run
-                // MODAL ON THE UI THREAD (rfd::FileDialog::pick_folder here).
-                // Now: click -> Cmd::Dialog -> RfdDialogs on the worker's
-                // blocking thread -> Ev::DialogResult fills the form field.
-                // The button shows the open state and cannot double-open.
-                let browse_open =
-                    app.dialog_open.as_ref() == Some(&DialogPurpose::BrowseAddonsDir);
-                let can_pick = app.dialog_open.is_none();
-                // AF-UI2-C2 (AFUI-13): one ellipsis glyph; the open state
-                // keeps its visible cue (the idle label needs none)
-                let browse_lbl = if browse_open { "Browse\u{2026}" } else { "Browse" };
-                let browse = ui.add_enabled(can_pick, egui::Button::new(browse_lbl));
-                set_a11y_label(&browse, egui::Role::Button, can_pick, "Browse for the AddOns folder".into());
-                if browse.clicked()
-                    && crate::app::dialog_click_arms(&mut app.dialog_open, DialogPurpose::BrowseAddonsDir)
-                {
-                    cmds.push(Cmd::Dialog {
-                        purpose: DialogPurpose::BrowseAddonsDir,
-                    });
-                }
-                // AF-P3-c spec 2: clipboard read with the 12x10ms retry
-                // budget (was std::thread::sleep on the UI thread) ->
-                // Cmd::ClipboardRead, result arrives as Ev::ClipboardText.
-                let paste_open = app.clipboard_busy == Some(ClipboardTarget::SettingsDir);
-                let can_paste = app.clipboard_busy.is_none();
-                let paste_lbl = if paste_open { "Paste\u{2026}" } else { "Paste" };
-                let paste = ui.add_enabled(can_paste, egui::Button::new(paste_lbl));
-                set_a11y_label(&paste, egui::Role::Button, can_paste, "Paste the AddOns folder path".into());
-                if paste.clicked()
-                    && crate::app::clipboard_click_arms(&mut app.clipboard_busy, ClipboardTarget::SettingsDir)
-                {
-                    cmds.push(Cmd::ClipboardRead {
-                        target: ClipboardTarget::SettingsDir,
-                    });
-                }
-                // AF-UI2-C3 (A-12): the visible verb names its target
-                if app.paste_note.is_some() {
-                    // AF-UI2-C3 (A-12): the two dismiss controls used to
-                    // share the accessible name "Dismiss"
-                    let dn = ui.button("dismiss note");
-                    set_a11y_label(
-                        &dn,
-                        egui::Role::Button,
-                        true,
-                        PASTE_NOTE_DISMISS_NAME.into(),
-                    );
-                    if dn.clicked() {
-                        app.paste_note = None;
-                    }
-                }
-                if let Some(note) = &app.paste_note {
-                    ui.weak(egui::RichText::new(note.clone()).color(tone(ui, Tone::Warn)));
-                }
-                ui.end_row();
-
-                // live preview of the effective source for this path
-                ui.label("");
-                match (
-                    form.app.addons_dir.as_deref().filter(|d| !d.trim().is_empty()),
-                    form.app.auto_detect,
-                ) {
-                    (Some(d), _) => {
-                        // the field is the draft; say so until it is saved
-                        let applied = cfg_snapshot
-                            .app
-                            .addons_dir
-                            .as_deref()
-                            .map(|p| p.trim())
-                            .unwrap_or("");
-                        let trimmed = d.trim();
-                        if !trimmed.is_empty() && trimmed != applied {
-                            ui.weak(
-                                egui::RichText::new("explicit path - NOT SAVED: press Save settings below")
-                                    .color(tone(ui, Tone::Warn)),
-                            );
-                        } else {
-                            ui.weak("explicit path (used as-is)");
-                        }
-                    }
-                    (None, true) => {
-                        // AF-P3-c spec 3: the disk stat scan runs at most on
-                        // (tab open / form flavor change / Rescan press),
-                        // cached in `app.settings_autodetect` - not per frame.
-                        let found = autodetect_preview(
-                            &mut app.settings_autodetect,
-                            &mut app.autodetect_dirty,
-                            form.app.flavor,
-                            &addons_forever_core::config::autodetect_addons_dir,
-                        );
-                        match found {
-                            Some(p) => {
-                                let txt = format!("auto-detected: {}", p.display());
-                                ui.weak(txt);
-                            }
-                            None => {
-                                ui.weak("nothing auto-detected on this system");
-                            }
-                        };
-                        let rescan = ui.small_button("Rescan");
-                        set_a11y_label(&rescan, egui::Role::Button, true, "Re-scan for the AddOns folder".into());
-                        if rescan.clicked() {
-                            app.autodetect_dirty = true;
-                        }
-                    }
-                    (None, false) => {
-                        ui.weak("auto-detection off, set a path above");
-                    }
-                };
-                ui.label("");
-                ui.end_row();
-
-                ui.label("Edition (flavor)");
-                // AF-P3-c spec 3: a form flavor change arms the preview cache.
-                let flavor_before = form.app.flavor;
-                egui::ComboBox::from_id_salt("set-flavor")
-                    .selected_text(form.app.flavor.label())
-                    .show_ui(ui, |ui| {
-                        for f in Flavor::ALL {
-                            ui.selectable_value(&mut form.app.flavor, *f, f.label());
-                        }
-                    });
-                if form.app.flavor != flavor_before {
-                    app.settings_autodetect = None;
-                    app.autodetect_dirty = true;
-                }
-                ui.label(egui::RichText::new("Forever is the primary target; the engine is flavor-aware.").small().weak());
-                ui.end_row();
-
-                ui.label("Client version");
-                let mut vtxt = form.app.game_version.clone().unwrap_or_default();
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut vtxt).desired_width(crate::design::form::FIELD_W_MINI).hint_text(
-                        addons_forever_core::flavor::default_client_version(form.app.flavor),
-                    ),
-                );
-                app.register_field_text(r.id, &vtxt);
-                if r.changed() {
-                    form.app.game_version = Some(vtxt);
-                }
-                ui.label(egui::RichText::new("Used for file compatibility (blank = current default).").small().weak());
-                ui.end_row();
-            });
-        });
-
-        ui.group(|ui| {
-            ui.heading("Updates");
-            // AF-UX3a spec 3: the single global switch. It replaces the old
-            // bulk-enable header checkbox; legacy per-addon ini flags
-            // collapsed into it on load.
-            ui.checkbox(&mut form.updates.auto_update, "Auto-update all addons")
-                .on_hover_text(
-                    "Check for updates on the timer and install them for every addon. \
-                     This is the only auto-update switch; per-addon flags no longer exist.",
-                );
-            ui.checkbox(&mut form.updates.check_on_startup, "Check for updates on startup");
-            ui.checkbox(&mut form.ui.scan_on_start, "Scan AddOns folder on startup");
-            ui.horizontal(|ui| {
-                ui.label("Check interval");
-                ui.add(egui::DragValue::new(&mut form.updates.interval_minutes).range(5..=10080).suffix(" min"));
-                ui.label("Default channel");
-                egui::ComboBox::from_id_salt("set-channel")
-                    .selected_text(form.updates.channel.as_str())
-                    .show_ui(ui, |ui| {
-                        for c in [Channel::Stable, Channel::Beta, Channel::Alpha] {
-                            ui.selectable_value(&mut form.updates.channel, c, c.as_str());
-                        }
-                    });
-            });
-            ui.checkbox(&mut form.updates.keep_backups, "Keep backups of replaced addon folders");
-        });
-
-        ui.group(|ui| {
-            ui.heading("Providers & network");
-            ui.horizontal(|ui| {
-                ui.label("CurseForge API key");
-                ui.add(egui::TextEdit::singleline(&mut form.network.curse_api_key).password(true).desired_width(crate::design::form::FIELD_W_NARROW));
-            });
-            ui.label(
-                egui::RichText::new(
-                    "Pre-filled with the community key (same one open-source managers ship). You may apply for your own; PRIVACY.md explains exactly what is sent where.",
-                )
-                .small()
-                .weak(),
+            };
+            settings_panel(
+                ui,
+                skin,
+                full,
+                app,
+                &mut sx,
+                "globe",
+                "WoW client",
+                sg_client,
             );
-            ui.horizontal(|ui| {
-                ui.label("GitHub token (optional)");
-                ui.add(egui::TextEdit::singleline(&mut form.network.github_token).password(true).desired_width(crate::design::form::FIELD_W_NARROW));
-            });
-            // No Wago provider exists yet: the old key field implied one did
-            // (review M-01). The config key stays for forward compatibility.
-            ui.checkbox(&mut form.network.offline, "Offline mode (never touch the network)").on_hover_text("Browse cached state only; no requests at all");
-        });
-
-        ui.group(|ui| {
-            ui.heading("Interface");
-            ui.horizontal(|ui| {
-                ui.label("Theme");
-                egui::ComboBox::from_id_salt("set-theme")
-                    .selected_text(form.ui.theme.label())
-                    .show_ui(ui, |ui| {
-                        for t in Theme::ALL {
-                            ui.selectable_value(&mut form.ui.theme, t, t.label());
-                        }
-                    });
-                ui.label(egui::RichText::new("applies after Save").small().weak());
-            });
-            ui.checkbox(&mut form.ui.minimize_to_tray, "Close button minimizes to the system tray (Windows)")
-                .on_hover_text("Available in the Windows build");
-            ui.horizontal(|ui| {
-                ui.label("UI scale");
-                let mut sc = form.ui.scale;
-                if ui.add(egui::Slider::new(&mut sc, 0.5..=2.5).text("x")).changed() {
-                    form.ui.scale = (sc * 4.0).round() / 4.0;
-                }
-                ui.label(egui::RichText::new("applies after Save (on next frame)").small().weak());
-            });
-        });
-
-        ui.group(|ui| {
-            ui.heading("App");
-            ui.label(format!("Version {app_version}  -  app updates from {update_repo}"));
-            // AF-PR3C (item 6): the Settings pointer line ("Keyboard
-            // shortcuts, guides, and the project page: the Help tab.") is
-            // retired at the owner's ask - the Help tab is a tab, the
-            // discoverability affordance it explained is the tab strip.
-            let mut cmds2: Vec<Cmd> = Vec::new();
-            ui.horizontal(|ui| {
-                if ui.button("Check for app updates").clicked() {
-                    cmds2.push(Cmd::CheckAppUpdate);
-                }
-                if let Some(v) = &app_update_available {
-                    ui.label(
-                        egui::RichText::new(format!("Update available: {v}"))
-                            .strong()
-                            .color(ui.visuals().hyperlink_color),
-                    );
-                    if ui.button("Install update").clicked() {
-                        cmds2.push(Cmd::SelfUpdate);
-                    }
-                }
-            });
-            cmds.extend(cmds2);
-            // AF-P3-b spec 3: what the accessibility pass covers.
-            ui.label(
-                egui::RichText::new(
-                    "Screen-reader labels cover navigation, actions, and addons; \
-                     the table's visual state badges are mirrored as text for accessibility.",
-                )
-                .small()
-                .weak(),
-            );
-            ui.checkbox(
-                &mut form.app.self_update,
-                "Install app updates automatically (checked on startup)",
-            )
-            .on_hover_text("Off by default: updates are announced in the window title and here.");
-            if let Some(info) = &self_update_info {
-                ui.label(egui::RichText::new(info).small());
+            gap(ui);
+            if pair {
+                settings_panel_row(
+                    ui,
+                    half,
+                    app,
+                    &mut sx,
+                    "tools",
+                    "Updates",
+                    sg_updates,
+                    "key",
+                    "Providers & network",
+                    sg_providers,
+                );
+                gap(ui);
+                settings_panel_row(
+                    ui,
+                    half,
+                    app,
+                    &mut sx,
+                    "gear",
+                    "Interface",
+                    sg_interface,
+                    "backpack",
+                    "App",
+                    sg_app,
+                );
+                gap(ui);
+                settings_panel(
+                    ui,
+                    skin,
+                    full,
+                    app,
+                    &mut sx,
+                    "chest",
+                    "Portable setup",
+                    sg_portable,
+                );
+            } else {
+                settings_panel(ui, skin, full, app, &mut sx, "tools", "Updates", sg_updates);
+                gap(ui);
+                settings_panel(
+                    ui,
+                    skin,
+                    full,
+                    app,
+                    &mut sx,
+                    "key",
+                    "Providers & network",
+                    sg_providers,
+                );
+                gap(ui);
+                settings_panel(
+                    ui,
+                    skin,
+                    full,
+                    app,
+                    &mut sx,
+                    "gear",
+                    "Interface",
+                    sg_interface,
+                );
+                gap(ui);
+                settings_panel(ui, skin, full, app, &mut sx, "backpack", "App", sg_app);
+                gap(ui);
+                settings_panel(
+                    ui,
+                    skin,
+                    full,
+                    app,
+                    &mut sx,
+                    "chest",
+                    "Portable setup",
+                    sg_portable,
+                );
             }
-            // AF-UI2-C3 (AFUI-20 / INT-15): "Later" on the Restart-now
-            // banner is not a one-way door - the Settings row reports the
-            // completed swap and reuses the banner's restart (the ordering
-            // guard comes with it)
-            if let Some(v) = app.update_ready.ready_version().map(|v| v.to_string()) {
-                ui.horizontal(|ui| {
-                    let ready = ui.label(
-                        egui::RichText::new(format!(
-                            "\u{26bb} {} (v{v})",
-                            crate::app::RESTART_READY_TEXT
-                        ))
-                        .strong(),
-                    );
-                    let _ = ready;
-                    if ui.button("Restart now").clicked() {
-                        let ctx = ui.ctx().clone();
-                        app.restart_app(ctx);
-                    }
-                });
-            }
-            ui.horizontal(|ui| {
-                if ui.button("Open data folder").clicked() {
-                    let _ = open::that(&data_dir);
-                }
-                if ui.button("Open config file").clicked() {
-                    let _ = open::that(AppConfig::config_path(&data_dir));
-                }
-            });
-            ui.label(egui::RichText::new(
-                "Everything the app knows lives in this folder: addons-forever.ini and the managed addons \
-                 themselves. No logs are written to disk, and nothing is uploaded anywhere \
-                 (see PRIVACY.md). Installs use a temporary .fa-tmp folder next to AddOns.",
-            )
-            .small()
-            .weak());
         });
-
-        ui.group(|ui| {
-            ui.heading("Portable setup");
-            ui.horizontal(|ui| {
-                // AF-P3-c spec 1: the export/import pickers are off-thread
-                // (Cmd::Dialog; the chosen path comes back as Ev::DialogResult
-                // and is forwarded to Cmd::ExportAddons / Cmd::ImportAddons).
-                let export_open =
-                    app.dialog_open.as_ref() == Some(&DialogPurpose::ExportAddons);
-                let import_open =
-                    app.dialog_open.as_ref() == Some(&DialogPurpose::ImportAddons);
-                let can_pick = app.dialog_open.is_none();
-                let export_lbl = if export_open { "Export addon list\u{2026}" } else { "Export addon list..." };
-                let export = ui.add_enabled(can_pick, egui::Button::new(export_lbl));
-                set_a11y_label(&export, egui::Role::Button, can_pick, "Export the addon list to a JSON manifest".into());
-                if export.clicked()
-                    && crate::app::dialog_click_arms(&mut app.dialog_open, DialogPurpose::ExportAddons)
-                {
-                    cmds.push(Cmd::Dialog {
-                        purpose: DialogPurpose::ExportAddons,
-                    });
-                }
-                let import_lbl = if import_open { "Import addon list\u{2026}" } else { "Import addon list..." };
-                let import = ui.add_enabled(can_pick, egui::Button::new(import_lbl));
-                set_a11y_label(&import, egui::Role::Button, can_pick, "Import addons from a JSON manifest".into());
-                if import.clicked()
-                    && crate::app::dialog_click_arms(&mut app.dialog_open, DialogPurpose::ImportAddons)
-                {
-                    cmds.push(Cmd::Dialog {
-                        purpose: DialogPurpose::ImportAddons,
-                    });
-                }
-            });
-            ui.label(
-                egui::RichText::new(
-                    "Export writes a JSON manifest of your addons (source, id, name). \
-                     Import installs each addon from its source, so a fresh setup ends up with the same set.",
-                )
-                .small()
-                .weak(),
-            );
-        });
-    });
 
     // P1-4: the deferred actions of the pinned bar (the bar renders before
     // the scroll area - layout - the form edits land during it, so the
@@ -3989,6 +4195,939 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     }
 }
 
+/// ARC-124 (04): the Settings group bodies share this borrow-safe context
+/// (the skinned paired layout calls two groups inside one horizontal row,
+/// where two closures capturing `&mut form` would double-borrow).
+struct SettingsCtx<'a> {
+    form: &'a mut AppConfig,
+    snapshot: &'a AppConfig,
+    cmds: &'a mut Vec<Cmd>,
+    app_version: String,
+    data_dir: std::path::PathBuf,
+    update_repo: String,
+    self_update_info: Option<String>,
+    app_update_available: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)] // one cohesive skinned panel painter
+/// ARC-124 (04): one Settings group. The classic path is EXACTLY the old
+/// `ui.group` + `ui.heading` frame; the skinned path rides the `panel.png`
+/// border over a dark field, the atlas icon in a framed slot, the Eczar
+/// heading-gold title with the mockup's trailing rule, and the four corner
+/// rivets (the border is painted AFTER the build over the frame's edge
+/// band - the opaque frame fill keeps the content clear of it).
+fn settings_panel(
+    ui: &mut egui::Ui,
+    skin: bool,
+    fixed_w: Option<f32>,
+    app: &mut AppGui,
+    s: &mut SettingsCtx<'_>,
+    icon: &str,
+    title: &'static str,
+    body: fn(&mut AppGui, &mut egui::Ui, &mut SettingsCtx<'_>),
+) {
+    let mut frame = egui::Frame::group(ui.style());
+    if skin {
+        frame = frame
+            .fill(egui::Color32::from_rgb(0x11, 0x14, 0x17))
+            .stroke(egui::Stroke::NONE)
+            .inner_margin(egui::Margin {
+                left: 16,
+                right: 16,
+                top: 12,
+                bottom: 12,
+            });
+    }
+    let resp = frame.show(ui, |ui| {
+        // the paired-row halves share one width (the frame wraps the
+        // content); inside the horizontal row the frame children MUST be
+        // forced top-down (an egui frame inherits the parent layout)
+        let paint = |ui: &mut egui::Ui, app: &mut AppGui, s: &mut SettingsCtx<'_>| {
+            if skin {
+                let scale = app.cfg.ui.scale;
+                ui.horizontal(|ui| {
+                    let isz = row_height_at(30.0, scale);
+                    let mut slot = ui.available_rect_before_wrap();
+                    slot.max = slot.min + egui::vec2(isz, isz);
+                    slot.min.y = slot.max.y - isz;
+                    crate::skin::ctl::slot_frame(ui, slot, icon);
+                    ui.advance_cursor_after_rect(slot);
+                    ui.add_space(10.0);
+                    let edge = ui.available_rect_before_wrap().max.x;
+                    let h = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(title)
+                                .font(crate::skin::font::group_heading())
+                                .color(crate::skin::ink::GOLD),
+                        )
+                        .selectable(false),
+                    );
+                    h.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Heading, true, title.to_string())
+                    });
+                    crate::skin::ctl::heading_rule(
+                        ui,
+                        h.rect.center().y,
+                        h.rect.max.x + 12.0,
+                        edge - 6.0,
+                    );
+                });
+                ui.add_space(crate::design::space::S);
+            } else {
+                ui.heading(title);
+            }
+            body(app, ui, s);
+        };
+        if let Some(w) = fixed_w {
+            ui.set_width((w - 32.0).max(200.0));
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                paint(ui, app, s);
+            });
+        } else {
+            paint(ui, app, s);
+        }
+    });
+    if skin {
+        crate::skin::ctl::panel_frame(ui, resp.response.rect);
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // the paired painter takes both halves
+/// ARC-124 (04): a side-by-side pair of settings panels (the 04 grid's
+/// halves; 12 pt gap per the guide). Top-aligned, used only when they fit.
+fn settings_panel_row(
+    ui: &mut egui::Ui,
+    half: f32,
+    app: &mut AppGui,
+    s: &mut SettingsCtx<'_>,
+    icon_l: &str,
+    title_l: &'static str,
+    body_l: fn(&mut AppGui, &mut egui::Ui, &mut SettingsCtx<'_>),
+    icon_r: &str,
+    title_r: &'static str,
+    body_r: fn(&mut AppGui, &mut egui::Ui, &mut SettingsCtx<'_>),
+) {
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+        settings_panel(ui, true, Some(half), app, s, icon_l, title_l, body_l);
+        ui.add_space(12.0);
+        settings_panel(ui, true, Some(half), app, s, icon_r, title_r, body_r);
+    });
+}
+
+/// ARC-124 (04): a recessed inset field well behind a real `TextEdit` -
+/// native caret/selection/editing untouched; the widget is frameless over
+/// the art and never smaller than the well, so text and well share a box.
+fn sk_edit(ui: &mut egui::Ui, te: egui::TextEdit<'_>, w: f32, h: f32) -> egui::Response {
+    let mut rect = ui.available_rect_before_wrap();
+    rect.max = rect.min + egui::vec2(w, h);
+    let room = ui.available_width();
+    if rect.width() > room {
+        rect.max.x = rect.min.x + room;
+    }
+    crate::skin::ctl::paint_face(ui, crate::skin::ctl::Part::Inset, rect, false);
+    let saved = crate::skin::ctl::push_strip(ui, crate::skin::ink::IVORY);
+    // the frame stays egui's (the same allocation the classic path has),
+    // just made transparent by the strip: the art is the well
+    let resp = ui.add(te.min_size(rect.size()));
+    crate::skin::ctl::pop_strip(ui, saved);
+    if resp.has_focus() {
+        crate::skin::paint_focus_ring(ui.painter(), rect, 2.0);
+    }
+    resp
+}
+
+/// ARC-124 (04): a steel combobox face + the separately-drawn brass arrow
+/// behind the SAME ComboBox (same id salt, same popup, same keyboard).
+fn sk_combo(
+    ui: &mut egui::Ui,
+    salt: &'static str,
+    selected: String,
+    popup: impl FnOnce(&mut egui::Ui),
+) {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let tw = ui
+        .fonts_mut(|f| f.layout_no_wrap(selected.clone(), font.clone(), crate::skin::ink::IVORY))
+        .size()
+        .x;
+    let pad = ui.spacing().button_padding.x;
+    let w = tw + 2.0 * pad + ui.spacing().icon_width + 12.0;
+    let mut rect = ui.available_rect_before_wrap();
+    rect.max = rect.min + egui::vec2(w, ui.spacing().interact_size.y);
+    crate::skin::ctl::combo_face(ui, rect);
+    let saved = crate::skin::ctl::push_strip(ui, crate::skin::ink::IVORY);
+    let resp = egui::ComboBox::from_id_salt(salt)
+        .width(w)
+        .icon(|ui, _rect, _vis, _open| {
+            let _ = ui;
+        })
+        .selected_text(
+            egui::RichText::new(selected)
+                .font(font)
+                .color(crate::skin::ink::IVORY),
+        )
+        .show_ui(ui, popup);
+    crate::skin::ctl::pop_strip(ui, saved);
+    if resp.response.has_focus() {
+        crate::skin::paint_focus_ring(ui.painter(), rect, 2.0);
+    }
+    if resp.response.hovered() {
+        crate::skin::paint_hover_rim(ui.painter(), rect);
+    }
+}
+
+/// ARC-124 (04): a checkbox on the `box`/`checked` art squares behind the
+/// real `egui::Checkbox` (hit area, keyboard, a11y, hover all egui's).
+fn sk_cb(ui: &mut egui::Ui, value: &mut bool, label: &'static str, tip: Option<&str>) {
+    let b = ui.spacing().icon_width;
+    let saved = crate::skin::ctl::push_strip(ui, crate::skin::ink::IVORY);
+    let mut resp = ui.add(egui::Checkbox::new(value, label));
+    crate::skin::ctl::pop_strip(ui, saved);
+    if let Some(t) = tip {
+        resp = resp.on_hover_text(t);
+    }
+    let c = egui::pos2(resp.rect.min.x + 1.0 + b * 0.5, resp.rect.center().y);
+    crate::skin::ctl::checkbox(
+        ui,
+        egui::Rect::from_center_size(c, egui::vec2(16.0, 16.0)),
+        if *value {
+            crate::skin::CheckState::On
+        } else {
+            crate::skin::CheckState::Off
+        },
+    );
+}
+
+fn sg_client(app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
+    // ARC-124: the ctx mirror lets the group painters gate on the skin
+    let skin = crate::skin::active(ui.ctx());
+    egui::Grid::new("set-paths")
+        .num_columns(3)
+        .spacing([8.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("AddOns folder");
+            let mut dir_txt = s.form.app.addons_dir.clone().unwrap_or_default();
+            let r = if skin {
+                sk_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut dir_txt)
+                        .hint_text(addons_forever_core::config::addons_dir_example()),
+                    crate::design::form::FIELD_W + 16.0,
+                    30.0,
+                )
+            } else {
+                ui.add(
+                    egui::TextEdit::singleline(&mut dir_txt)
+                        .desired_width(crate::design::form::FIELD_W)
+                        .hint_text(addons_forever_core::config::addons_dir_example()),
+                )
+            };
+            // AF-PR3B (item 2): the field's text for the copy shortcut
+            app.register_field_text(r.id, &dir_txt);
+            if r.changed() {
+                s.form.app.addons_dir = Some(dir_txt);
+            }
+            // AF-P3-c spec 1: the native folder picker used to run
+            // MODAL ON THE UI THREAD (rfd::FileDialog::pick_folder here).
+            // Now: click -> Cmd::Dialog -> RfdDialogs on the worker's
+            // blocking thread -> Ev::DialogResult fills the form field.
+            // The button shows the open state and cannot double-open.
+            let browse_open = app.dialog_open.as_ref() == Some(&DialogPurpose::BrowseAddonsDir);
+            let can_pick = app.dialog_open.is_none();
+            // AF-UI2-C2 (AFUI-13): one ellipsis glyph; the open state
+            // keeps its visible cue (the idle label needs none)
+            let browse_lbl = if browse_open {
+                "Browse\u{2026}"
+            } else {
+                "Browse"
+            };
+            let browse = if skin {
+                crate::skin::ctl::button(
+                    ui,
+                    crate::skin::ctl::Part::Steel,
+                    browse_lbl,
+                    &crate::skin::font::row_action(),
+                    crate::skin::ink::GOLD,
+                    crate::design::control::ACTION_MIN_H,
+                    10.0,
+                    can_pick,
+                    Some("folder"),
+                )
+            } else {
+                ui.add_enabled(can_pick, egui::Button::new(browse_lbl))
+            };
+            set_a11y_label(
+                &browse,
+                egui::Role::Button,
+                can_pick,
+                "Browse for the AddOns folder".into(),
+            );
+            if browse.clicked()
+                && crate::app::dialog_click_arms(
+                    &mut app.dialog_open,
+                    DialogPurpose::BrowseAddonsDir,
+                )
+            {
+                s.cmds.push(Cmd::Dialog {
+                    purpose: DialogPurpose::BrowseAddonsDir,
+                });
+            }
+            // AF-P3-c spec 2: clipboard read with the 12x10ms retry
+            // budget (was std::thread::sleep on the UI thread) ->
+            // Cmd::ClipboardRead, result arrives as Ev::ClipboardText.
+            let paste_open = app.clipboard_busy == Some(ClipboardTarget::SettingsDir);
+            let can_paste = app.clipboard_busy.is_none();
+            let paste_lbl = if paste_open { "Paste\u{2026}" } else { "Paste" };
+            let paste = if skin {
+                crate::skin::ctl::button(
+                    ui,
+                    crate::skin::ctl::Part::Steel,
+                    paste_lbl,
+                    &crate::skin::font::row_action(),
+                    crate::skin::ink::GOLD,
+                    crate::design::control::ACTION_MIN_H,
+                    10.0,
+                    can_paste,
+                    None,
+                )
+            } else {
+                ui.add_enabled(can_paste, egui::Button::new(paste_lbl))
+            };
+            set_a11y_label(
+                &paste,
+                egui::Role::Button,
+                can_paste,
+                "Paste the AddOns folder path".into(),
+            );
+            if paste.clicked()
+                && crate::app::clipboard_click_arms(
+                    &mut app.clipboard_busy,
+                    ClipboardTarget::SettingsDir,
+                )
+            {
+                s.cmds.push(Cmd::ClipboardRead {
+                    target: ClipboardTarget::SettingsDir,
+                });
+            }
+            // AF-UI2-C3 (A-12): the visible verb names its target
+            if app.paste_note.is_some() {
+                // AF-UI2-C3 (A-12): the two dismiss controls used to
+                // share the accessible name "Dismiss"
+                let dn = ui.button("dismiss note");
+                set_a11y_label(
+                    &dn,
+                    egui::Role::Button,
+                    true,
+                    PASTE_NOTE_DISMISS_NAME.into(),
+                );
+                if dn.clicked() {
+                    app.paste_note = None;
+                }
+            }
+            if let Some(note) = &app.paste_note {
+                ui.weak(egui::RichText::new(note.clone()).color(tone(ui, Tone::Warn)));
+            }
+            ui.end_row();
+
+            // live preview of the effective source for this path
+            ui.label("");
+            match (
+                s.form
+                    .app
+                    .addons_dir
+                    .as_deref()
+                    .filter(|d| !d.trim().is_empty()),
+                s.form.app.auto_detect,
+            ) {
+                (Some(d), _) => {
+                    // the field is the draft; say so until it is saved
+                    let applied = s
+                        .snapshot
+                        .app
+                        .addons_dir
+                        .as_deref()
+                        .map(|p| p.trim())
+                        .unwrap_or("");
+                    let trimmed = d.trim();
+                    if !trimmed.is_empty() && trimmed != applied {
+                        ui.weak(
+                            egui::RichText::new(
+                                "explicit path - NOT SAVED: press Save settings below",
+                            )
+                            .color(tone(ui, Tone::Warn)),
+                        );
+                    } else {
+                        ui.weak("explicit path (used as-is)");
+                    }
+                }
+                (None, true) => {
+                    // AF-P3-c spec 3: the disk stat scan runs at most on
+                    // (tab open / form flavor change / Rescan press),
+                    // cached in `app.settings_autodetect` - not per frame.
+                    let found = autodetect_preview(
+                        &mut app.settings_autodetect,
+                        &mut app.autodetect_dirty,
+                        s.form.app.flavor,
+                        &addons_forever_core::config::autodetect_addons_dir,
+                    );
+                    match found {
+                        Some(p) => {
+                            let txt = format!("auto-detected: {}", p.display());
+                            ui.weak(txt);
+                        }
+                        None => {
+                            ui.weak("nothing auto-detected on this system");
+                        }
+                    };
+                    let rescan = if skin {
+                        crate::skin::ctl::row_verb(
+                            ui,
+                            crate::skin::ctl::Part::Slim,
+                            "Rescan",
+                            crate::skin::ink::GOLD,
+                            true,
+                        )
+                    } else {
+                        ui.small_button("Rescan")
+                    };
+                    set_a11y_label(
+                        &rescan,
+                        egui::Role::Button,
+                        true,
+                        "Re-scan for the AddOns folder".into(),
+                    );
+                    if rescan.clicked() {
+                        app.autodetect_dirty = true;
+                    }
+                }
+                (None, false) => {
+                    ui.weak("auto-detection off, set a path above");
+                }
+            };
+            ui.label("");
+            ui.end_row();
+
+            ui.label("Edition (flavor)");
+            // AF-P3-c spec 3: a form flavor change arms the preview cache.
+            let flavor_before = s.form.app.flavor;
+            if skin {
+                let sel = s.form.app.flavor.label().to_string();
+                sk_combo(ui, "set-flavor", sel, |ui| {
+                    for f in Flavor::ALL {
+                        ui.selectable_value(&mut s.form.app.flavor, *f, f.label());
+                    }
+                });
+            } else {
+                egui::ComboBox::from_id_salt("set-flavor")
+                    .selected_text(s.form.app.flavor.label())
+                    .show_ui(ui, |ui| {
+                        for f in Flavor::ALL {
+                            ui.selectable_value(&mut s.form.app.flavor, *f, f.label());
+                        }
+                    });
+            }
+            if s.form.app.flavor != flavor_before {
+                app.settings_autodetect = None;
+                app.autodetect_dirty = true;
+            }
+            ui.label(
+                egui::RichText::new("Forever is the primary target; the engine is flavor-aware.")
+                    .small()
+                    .weak(),
+            );
+            ui.end_row();
+
+            ui.label("Client version");
+            let mut vtxt = s.form.app.game_version.clone().unwrap_or_default();
+            let r = if skin {
+                sk_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut vtxt).hint_text(
+                        addons_forever_core::flavor::default_client_version(s.form.app.flavor),
+                    ),
+                    crate::design::form::FIELD_W_MINI + 16.0,
+                    28.0,
+                )
+            } else {
+                ui.add(
+                    egui::TextEdit::singleline(&mut vtxt)
+                        .desired_width(crate::design::form::FIELD_W_MINI)
+                        .hint_text(addons_forever_core::flavor::default_client_version(
+                            s.form.app.flavor,
+                        )),
+                )
+            };
+            app.register_field_text(r.id, &vtxt);
+            if r.changed() {
+                s.form.app.game_version = Some(vtxt);
+            }
+            ui.label(
+                egui::RichText::new("Used for file compatibility (blank = current default).")
+                    .small()
+                    .weak(),
+            );
+            ui.end_row();
+        });
+}
+fn sg_updates(_app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
+    let skin = crate::skin::active(ui.ctx());
+    // AF-UX3a spec 3: the single global switch. It replaces the old
+    // bulk-enable header checkbox; legacy per-addon ini flags
+    // collapsed into it on load.
+    if skin {
+        sk_cb(
+            ui,
+            &mut s.form.updates.auto_update,
+            "Auto-update all addons",
+            Some(
+                "Check for updates on the timer and install them for every addon. This is the only auto-update switch; per-addon flags no longer exist.",
+            ),
+        );
+        sk_cb(
+            ui,
+            &mut s.form.updates.check_on_startup,
+            "Check for updates on startup",
+            None,
+        );
+        sk_cb(
+            ui,
+            &mut s.form.ui.scan_on_start,
+            "Scan AddOns folder on startup",
+            None,
+        );
+    } else {
+        ui.checkbox(&mut s.form.updates.auto_update, "Auto-update all addons")
+            .on_hover_text(
+                "Check for updates on the timer and install them for every addon. \
+                 This is the only auto-update switch; per-addon flags no longer exist.",
+            );
+        ui.checkbox(
+            &mut s.form.updates.check_on_startup,
+            "Check for updates on startup",
+        );
+        ui.checkbox(
+            &mut s.form.ui.scan_on_start,
+            "Scan AddOns folder on startup",
+        );
+    }
+    ui.horizontal(|ui| {
+        ui.label("Check interval");
+        if skin {
+            // the interval rides the recessed well the mockup shows
+            let txt = format!("{} min", s.form.updates.interval_minutes);
+            let gw = ui
+                .fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        txt,
+                        egui::TextStyle::Button.resolve(ui.style()),
+                        crate::skin::ink::IVORY,
+                    )
+                })
+                .size()
+                .x;
+            let mut rect = ui.available_rect_before_wrap();
+            rect.max = rect.min + egui::vec2(gw + 26.0, 26.0);
+            crate::skin::ctl::paint_face(ui, crate::skin::ctl::Part::Inset, rect, false);
+            let saved = crate::skin::ctl::push_strip(ui, crate::skin::ink::IVORY);
+            let resp = ui.add(
+                egui::DragValue::new(&mut s.form.updates.interval_minutes)
+                    .range(5..=10080)
+                    .suffix(" min"),
+            );
+            crate::skin::ctl::pop_strip(ui, saved);
+            if resp.has_focus() {
+                crate::skin::paint_focus_ring(ui.painter(), rect, 2.0);
+            }
+        } else {
+            ui.add(
+                egui::DragValue::new(&mut s.form.updates.interval_minutes)
+                    .range(5..=10080)
+                    .suffix(" min"),
+            );
+        }
+        ui.label("Default channel");
+        if skin {
+            let sel = s.form.updates.channel.as_str().to_string();
+            sk_combo(ui, "set-channel", sel, |ui| {
+                for c in [Channel::Stable, Channel::Beta, Channel::Alpha] {
+                    ui.selectable_value(&mut s.form.updates.channel, c, c.as_str());
+                }
+            });
+        } else {
+            egui::ComboBox::from_id_salt("set-channel")
+                .selected_text(s.form.updates.channel.as_str())
+                .show_ui(ui, |ui| {
+                    for c in [Channel::Stable, Channel::Beta, Channel::Alpha] {
+                        ui.selectable_value(&mut s.form.updates.channel, c, c.as_str());
+                    }
+                });
+        }
+    });
+    if skin {
+        sk_cb(
+            ui,
+            &mut s.form.updates.keep_backups,
+            "Keep backups of replaced addon folders",
+            None,
+        );
+    } else {
+        ui.checkbox(
+            &mut s.form.updates.keep_backups,
+            "Keep backups of replaced addon folders",
+        );
+    }
+}
+fn sg_providers(_app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
+    let skin = crate::skin::active(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label("CurseForge API key");
+        // secrets stay masked on the skinned well too (the mockup's dots)
+        if skin {
+            sk_edit(
+                ui,
+                egui::TextEdit::singleline(&mut s.form.network.curse_api_key).password(true),
+                (crate::design::form::FIELD_W_NARROW + 16.0).min(ui.available_width()),
+                28.0,
+            );
+        } else {
+            ui.add(
+                egui::TextEdit::singleline(&mut s.form.network.curse_api_key)
+                    .password(true)
+                    .desired_width(crate::design::form::FIELD_W_NARROW),
+            );
+        }
+    });
+    ui.label(
+        egui::RichText::new(
+            "Pre-filled with the community key (same one open-source managers ship). You may apply for your own; PRIVACY.md explains exactly what is sent where.",
+        )
+        .small()
+        .weak(),
+    );
+    ui.horizontal(|ui| {
+        ui.label("GitHub token (optional)");
+        if skin {
+            sk_edit(
+                ui,
+                egui::TextEdit::singleline(&mut s.form.network.github_token).password(true),
+                (crate::design::form::FIELD_W_NARROW + 16.0).min(ui.available_width()),
+                28.0,
+            );
+        } else {
+            ui.add(
+                egui::TextEdit::singleline(&mut s.form.network.github_token)
+                    .password(true)
+                    .desired_width(crate::design::form::FIELD_W_NARROW),
+            );
+        }
+    });
+    // No Wago provider exists yet: the old key field implied one did
+    // (review M-01). The config key stays for forward compatibility.
+    if skin {
+        sk_cb(
+            ui,
+            &mut s.form.network.offline,
+            "Offline mode (never touch the network)",
+            Some("Browse cached state only; no requests at all"),
+        );
+    } else {
+        ui.checkbox(
+            &mut s.form.network.offline,
+            "Offline mode (never touch the network)",
+        )
+        .on_hover_text("Browse cached state only; no requests at all");
+    }
+}
+fn sg_interface(_app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
+    let skin = crate::skin::active(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label("Theme");
+        if skin {
+            let sel = s.form.ui.theme.label().to_string();
+            sk_combo(ui, "set-theme", sel, |ui| {
+                for t in Theme::ALL {
+                    ui.selectable_value(&mut s.form.ui.theme, t, t.label());
+                }
+            });
+        } else {
+            egui::ComboBox::from_id_salt("set-theme")
+                .selected_text(s.form.ui.theme.label())
+                .show_ui(ui, |ui| {
+                    for t in Theme::ALL {
+                        ui.selectable_value(&mut s.form.ui.theme, t, t.label());
+                    }
+                });
+        }
+        ui.label(egui::RichText::new("applies after Save").small().weak());
+    });
+    if skin {
+        sk_cb(
+            ui,
+            &mut s.form.ui.minimize_to_tray,
+            "Close button minimizes to the system tray (Windows)",
+            Some("Available in the Windows build"),
+        );
+    } else {
+        ui.checkbox(
+            &mut s.form.ui.minimize_to_tray,
+            "Close button minimizes to the system tray (Windows)",
+        )
+        .on_hover_text("Available in the Windows build");
+    }
+    ui.horizontal(|ui| {
+        ui.label("UI scale");
+        let mut sc = s.form.ui.scale;
+        let sr = ui.add(egui::Slider::new(&mut sc, 0.5..=2.5).text("x"));
+        if skin {
+            // the mockup's brass rail: the filled share in gold, a diamond
+            // grip on the handle (decoration over the SAME slider widget)
+            let r = sr.rect;
+            let t = ((sc - 0.5) / 2.0).clamp(0.0, 1.0);
+            let hx = r.min.x + 7.0 + t * (r.width() - 14.0);
+            let cy = r.center().y;
+            let p = ui.painter();
+            p.line_segment(
+                [egui::pos2(r.min.x + 2.0, cy), egui::pos2(r.max.x - 2.0, cy)],
+                egui::Stroke::new(3.0, egui::Color32::from_black_alpha(160)),
+            );
+            p.line_segment(
+                [egui::pos2(r.min.x + 2.0, cy), egui::pos2(hx, cy)],
+                egui::Stroke::new(1.5, crate::skin::ink::GOLD.linear_multiply(0.85)),
+            );
+            crate::skin::ctl::diamond(p, egui::pos2(hx, cy), 6.0, crate::skin::ink::GOLD);
+        }
+        if sr.changed() {
+            s.form.ui.scale = (sc * 4.0).round() / 4.0;
+        }
+        ui.label(
+            egui::RichText::new("applies after Save (on next frame)")
+                .small()
+                .weak(),
+        );
+    });
+}
+fn sg_app(app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
+    let skin = crate::skin::active(ui.ctx());
+    let sk_btn = |ui: &mut egui::Ui, label: &str, enabled: bool, mark: Option<&str>| {
+        crate::skin::ctl::button(
+            ui,
+            crate::skin::ctl::Part::Steel,
+            label,
+            &crate::skin::font::row_action(),
+            crate::skin::ink::GOLD,
+            crate::design::control::ACTION_MIN_H,
+            10.0,
+            enabled,
+            mark,
+        )
+    };
+    ui.label(format!(
+        "Version {}  -  app updates from {}",
+        s.app_version, s.update_repo
+    ));
+    // AF-PR3C (item 6): the Settings pointer line ("Keyboard
+    // shortcuts, guides, and the project page: the Help tab.") is
+    // retired at the owner's ask - the Help tab is a tab, the
+    // discoverability affordance it explained is the tab strip.
+    let mut cmds2: Vec<Cmd> = Vec::new();
+    ui.horizontal(|ui| {
+        let chk = if skin {
+            sk_btn(ui, "Check for app updates", true, Some("refresh"))
+        } else {
+            ui.button("Check for app updates")
+        };
+        if chk.clicked() {
+            cmds2.push(Cmd::CheckAppUpdate);
+        }
+        if let Some(v) = &s.app_update_available {
+            ui.label(
+                egui::RichText::new(format!("Update available: {v}"))
+                    .strong()
+                    .color(ui.visuals().hyperlink_color),
+            );
+            let ins = if skin {
+                crate::skin::ctl::button(
+                    ui,
+                    crate::skin::ctl::Part::Crimson,
+                    "Install update",
+                    &crate::skin::font::row_action(),
+                    crate::skin::ink::IVORY,
+                    crate::design::control::ACTION_MIN_H,
+                    10.0,
+                    true,
+                    Some("up"),
+                )
+            } else {
+                ui.button("Install update")
+            };
+            if ins.clicked() {
+                cmds2.push(Cmd::SelfUpdate);
+            }
+        }
+    });
+    s.cmds.extend(cmds2);
+    // AF-P3-b spec 3: what the accessibility pass covers.
+    ui.label(
+        egui::RichText::new(
+            "Screen-reader labels cover navigation, actions, and addons; \
+             the table's visual state badges are mirrored as text for accessibility.",
+        )
+        .small()
+        .weak(),
+    );
+    if skin {
+        sk_cb(
+            ui,
+            &mut s.form.app.self_update,
+            "Install app updates automatically (checked on startup)",
+            Some("Off by default: updates are announced in the window title and here."),
+        );
+    } else {
+        ui.checkbox(
+            &mut s.form.app.self_update,
+            "Install app updates automatically (checked on startup)",
+        )
+        .on_hover_text("Off by default: updates are announced in the window title and here.");
+    }
+    if let Some(info) = &s.self_update_info {
+        ui.label(egui::RichText::new(info).small());
+    }
+    // AF-UI2-C3 (AFUI-20 / INT-15): "Later" on the Restart-now
+    // banner is not a one-way door - the Settings row reports the
+    // completed swap and reuses the banner's restart (the ordering
+    // guard comes with it)
+    if let Some(v) = app.update_ready.ready_version().map(|v| v.to_string()) {
+        ui.horizontal(|ui| {
+            let ready = ui.label(
+                egui::RichText::new(format!(
+                    "\u{26bb} {} (v{v})",
+                    crate::app::RESTART_READY_TEXT
+                ))
+                .strong(),
+            );
+            let _ = ready;
+            let rst = if skin {
+                sk_btn(ui, "Restart now", true, None)
+            } else {
+                ui.button("Restart now")
+            };
+            if rst.clicked() {
+                let ctx = ui.ctx().clone();
+                app.restart_app(ctx);
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        let data = if skin {
+            sk_btn(ui, "Open data folder", true, Some("folder"))
+        } else {
+            ui.button("Open data folder")
+        };
+        if data.clicked() {
+            let _ = open::that(&s.data_dir);
+        }
+        let conf = if skin {
+            sk_btn(ui, "Open config file", true, Some("text"))
+        } else {
+            ui.button("Open config file")
+        };
+        if conf.clicked() {
+            let _ = open::that(AppConfig::config_path(&s.data_dir));
+        }
+    });
+    ui.label(egui::RichText::new(
+        "Everything the app knows lives in this folder: addons-forever.ini and the managed addons \
+         themselves. No logs are written to disk, and nothing is uploaded anywhere \
+         (see PRIVACY.md). Installs use a temporary .fa-tmp folder next to AddOns.",
+    )
+    .small()
+    .weak());
+}
+fn sg_portable(app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
+    let skin = crate::skin::active(ui.ctx());
+    ui.horizontal(|ui| {
+        // AF-P3-c spec 1: the export/import pickers are off-thread
+        // (Cmd::Dialog; the chosen path comes back as Ev::DialogResult
+        // and is forwarded to Cmd::ExportAddons / Cmd::ImportAddons).
+        let export_open = app.dialog_open.as_ref() == Some(&DialogPurpose::ExportAddons);
+        let import_open = app.dialog_open.as_ref() == Some(&DialogPurpose::ImportAddons);
+        let can_pick = app.dialog_open.is_none();
+        let export_lbl = if export_open {
+            "Export addon list\u{2026}"
+        } else {
+            "Export addon list..."
+        };
+        let export = if skin {
+            crate::skin::ctl::button(
+                ui,
+                crate::skin::ctl::Part::Steel,
+                export_lbl,
+                &crate::skin::font::row_action(),
+                crate::skin::ink::GOLD,
+                crate::design::control::ACTION_MIN_H,
+                10.0,
+                can_pick,
+                Some("text"),
+            )
+        } else {
+            ui.add_enabled(can_pick, egui::Button::new(export_lbl))
+        };
+        set_a11y_label(
+            &export,
+            egui::Role::Button,
+            can_pick,
+            "Export the addon list to a JSON manifest".into(),
+        );
+        if export.clicked()
+            && crate::app::dialog_click_arms(&mut app.dialog_open, DialogPurpose::ExportAddons)
+        {
+            s.cmds.push(Cmd::Dialog {
+                purpose: DialogPurpose::ExportAddons,
+            });
+        }
+        let import_lbl = if import_open {
+            "Import addon list\u{2026}"
+        } else {
+            "Import addon list..."
+        };
+        let import = if skin {
+            crate::skin::ctl::button(
+                ui,
+                crate::skin::ctl::Part::Steel,
+                import_lbl,
+                &crate::skin::font::row_action(),
+                crate::skin::ink::GOLD,
+                crate::design::control::ACTION_MIN_H,
+                10.0,
+                can_pick,
+                Some("folder"),
+            )
+        } else {
+            ui.add_enabled(can_pick, egui::Button::new(import_lbl))
+        };
+        set_a11y_label(
+            &import,
+            egui::Role::Button,
+            can_pick,
+            "Import addons from a JSON manifest".into(),
+        );
+        if import.clicked()
+            && crate::app::dialog_click_arms(&mut app.dialog_open, DialogPurpose::ImportAddons)
+        {
+            s.cmds.push(Cmd::Dialog {
+                purpose: DialogPurpose::ImportAddons,
+            });
+        }
+    });
+    ui.label(
+        egui::RichText::new(
+            "Export writes a JSON manifest of your addons (source, id, name). \
+             Import installs each addon from its source, so a fresh setup ends up with the same set.",
+        )
+        .small()
+        .weak(),
+    );
+}
+
 /// AF-PR3A (review point 4): the Copy-log request as a pure builder: the
 /// joined text + the Log line the CONFIRMED clipboard write records. The
 /// count is part of the contract (the copy is the whole visible log).
@@ -3996,6 +5135,45 @@ pub fn log_copy_request(logs: &std::collections::VecDeque<String>) -> Option<(St
     let text = logs.iter().cloned().collect::<Vec<_>>().join("\n");
     let n = text.lines().count();
     Some((text, format!("log copied to clipboard ({n} lines)")))
+}
+
+/// ARC-124 (05): split a worker log line's `[HH:MM:SS] ` stamp from its
+/// message (the skin paints the stamp in the brass timestamp ink). Pure
+/// decoration split: the joined parts are EXACTLY the line (the stamp keeps
+/// its trailing space in the stamp part), so selection/copy are unchanged.
+/// Lines without the stamp (the GUI's own `push_log` lines) return ("", line).
+pub fn split_log_stamp(line: &str) -> (&str, &str) {
+    if let Some(rest) = line.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let stamp = &rest[..end];
+            let digits = stamp.len() == 8
+                && stamp.chars().enumerate().all(|(i, c)| {
+                    if i == 2 || i == 5 {
+                        c == ':'
+                    } else {
+                        c.is_ascii_digit()
+                    }
+                });
+            if digits {
+                let cut = 1 + end + 1; // "[" + stamp + "]" + one space
+                if line.len() > cut && line.as_bytes()[cut] == b' ' {
+                    return (&line[..=cut], &line[cut + 1..]);
+                }
+                return (&line[..cut], &line[cut..]);
+            }
+        }
+    }
+    ("", line)
+}
+
+/// ARC-124 (05): the update-STATE lines the guide's green marks (the mockup
+/// tints exactly these: "N update(s) available" / "Check updates: N
+/// available"). Keyword set, not per-example string matching.
+pub fn is_update_state_line(body: &str) -> bool {
+    let l = body.to_lowercase();
+    l.contains("update(s) available")
+        || l.starts_with("check updates:")
+        || l.contains("updates found")
 }
 
 /// AF-PR3B (item 2): is an explicit Label text selection active? The
@@ -4010,11 +5188,56 @@ pub fn selection_active(ctx: &egui::Context) -> bool {
 
 pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     let mut cmds: Vec<Cmd> = Vec::new();
+    // ARC-124 phase 4: the vanilla skin drives the Log chrome (05);
+    // Dark-only, Light keeps the classic widgets.
+    let skin = app.skin_on;
     ui.horizontal(|ui| {
-        if ui.button("Clear").clicked() {
+        if skin {
+            // the quill in its framed slot + the gold heading ink before the
+            // verbs (the mockup's "Session log" cluster: the line-count verb
+            // stays the SAME live label, at the end of the row)
+            let isz = row_height_at(crate::design::control::HEIGHT, app.cfg.ui.scale) * 0.9;
+            let mut slot = ui.available_rect_before_wrap();
+            slot.max = slot.min + egui::vec2(isz + 6.0, isz);
+            slot.min.y = slot.max.y - isz;
+            crate::skin::ctl::slot_frame(ui, slot, "quill");
+            ui.advance_cursor_after_rect(slot);
+            ui.add_space(6.0);
+        }
+        let clear = if skin {
+            crate::skin::ctl::button(
+                ui,
+                crate::skin::ctl::Part::Steel,
+                "Clear",
+                &crate::skin::font::action(),
+                crate::skin::ink::GOLD,
+                crate::design::control::HEIGHT,
+                12.0,
+                true,
+                Some("trash"),
+            )
+        } else {
+            ui.button("Clear")
+        };
+        if clear.clicked() {
             app.logs.clear();
         }
-        if ui.button("Copy log").clicked() {
+        let copy = if skin {
+            crate::skin::ctl::button(
+                ui,
+                crate::skin::ctl::Part::Steel,
+                "Copy log",
+                &crate::skin::font::action(),
+                crate::skin::ink::GOLD,
+                crate::design::control::HEIGHT,
+                12.0,
+                true,
+                Some("copy"),
+            )
+        } else {
+            ui.button("Copy log")
+        };
+        if copy.clicked() {
             // AF-PR3A (review point 4): the copy goes through the worker's
             // clipboard seam (fresh OS handle per attempt, retry budget);
             // the success line rides the CONFIRMED result, not the click.
@@ -4037,7 +5260,22 @@ pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         } else {
             "Save log"
         };
-        let save = ui.add_enabled(!save_open, egui::Button::new(save_lbl));
+        let save = if skin {
+            // the one main action on the lacquer-red face (05)
+            crate::skin::ctl::button(
+                ui,
+                crate::skin::ctl::Part::Crimson,
+                save_lbl,
+                &crate::skin::font::action(),
+                crate::skin::ink::IVORY,
+                crate::design::control::HEIGHT,
+                12.0,
+                !save_open,
+                Some("save"),
+            )
+        } else {
+            ui.add_enabled(!save_open, egui::Button::new(save_lbl))
+        };
         set_a11y_label(
             &save,
             egui::Role::Button,
@@ -4051,9 +5289,32 @@ pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 purpose: DialogPurpose::SaveLog { text },
             });
         }
-        ui.weak(format!("{} lines", app.logs.len()));
+        if skin {
+            // the live count as the mockup's gold-bulleted state word
+            let n_txt = format!("{} lines", app.logs.len());
+            let lbl = ui.label(
+                egui::RichText::new(n_txt)
+                    .color(crate::skin::ink::PROVIDER)
+                    .strong(),
+            );
+            crate::skin::ctl::diamond(
+                ui.painter(),
+                egui::pos2(lbl.rect.min.x - 10.0, lbl.rect.center().y),
+                2.6,
+                crate::skin::ink::GOLD,
+            );
+        } else {
+            ui.weak(format!("{} lines", app.logs.len()));
+        }
     });
     let copy_pressed = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::C));
+    if skin {
+        // the guide's `#0C1015` log field with the mockup's gold keyline and
+        // the landscape faded into its lower edge, painted BEFORE the scroll
+        // area on the same layer (the text rows ride over it)
+        let panel = ui.available_rect_before_wrap();
+        crate::skin::ctl::log_surface(ui, panel, !app.logs.is_empty());
+    }
     egui::ScrollArea::vertical()
         .stick_to_bottom(true)
         .auto_shrink([false, false])
@@ -4069,18 +5330,93 @@ pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                         96.0,
                     ));
                     ui.add_space(crate::design::space::M);
-                    ui.weak("Nothing logged yet. Scans, installs and updates are recorded here.");
+                    if skin {
+                        ui.label(
+                            egui::RichText::new(
+                                "Nothing logged yet. Scans, installs and updates are recorded here.",
+                            )
+                            .color(crate::skin::ink::VALUE),
+                        );
+                    } else {
+                        ui.weak("Nothing logged yet. Scans, installs and updates are recorded here.");
+                    }
                 });
             }
-            for line in app.logs.iter() {
+            // ARC-124: the gutter lane for the visual-only line numbers (05;
+            // the selectable text stays EXACTLY the log line - the number is
+            // painted decoration, never part of the label or the copy)
+            let gut = if skin {
+                row_height_at(34.0, app.cfg.ui.scale)
+            } else {
+                0.0
+            };
+            for (i, line) in app.logs.iter().enumerate() {
+                let failed =
+                    line.contains("FAILED") || line.to_lowercase().contains("failed");
                 let mut text = egui::RichText::new(line.clone()).monospace().small();
-                if line.contains("FAILED") || line.to_lowercase().contains("failed") {
+                if failed {
                     text = text.color(tone(ui, Tone::Bad));
                 }
                 // AF-PR3B (item 2): the Log tab IS a selectable surface (the
                 // owner's model: only the Log, the Changelog, and inputs
                 // carry selectable text; the global default is off)
-                let resp = ui.add(egui::Label::new(text).selectable(true));
+                let resp = if skin {
+                    // DM Mono (the guide's log face); the `[HH:MM:SS]` stamp
+                    // in the brass timestamp ink, the message in ivory (the
+                    // guide's update-green for the update state lines). One
+                    // LayoutJob = ONE selectable label: the selection, the
+                    // text and the copy all stay the exact line.
+                    let (stamp, body) = split_log_stamp(line);
+                    let mut job = egui::text::LayoutJob::default();
+                    let f = crate::skin::font::log();
+                    let fmt = |color: egui::Color32| egui::TextFormat {
+                        font_id: f.clone(),
+                        color,
+                        ..Default::default()
+                    };
+                    if !stamp.is_empty() {
+                        job.append(stamp, 0.0, fmt(crate::skin::ink::TIMESTAMP));
+                    }
+                    let body_ink = if failed {
+                        tone(ui, Tone::Bad)
+                    } else if is_update_state_line(body) {
+                        crate::skin::ink::UPDATE
+                    } else {
+                        crate::skin::ink::IVORY
+                    };
+                    job.append(body, 0.0, fmt(body_ink));
+                    let resp = if gut > 0.0 {
+                        ui.horizontal(|ui| {
+                            let row_min = ui.cursor().min;
+                            ui.add_space(gut);
+                            let r = ui.add(egui::Label::new(job).selectable(true));
+                            let num = format!("{:02}", i + 1);
+                            let ng = ui.fonts_mut(|fnt| {
+                                fnt.layout_no_wrap(
+                                    num,
+                                    egui::FontId::new(
+                                        13.0,
+                                        egui::FontFamily::Name(crate::skin::font::MONO.into()),
+                                    ),
+                                    crate::skin::ink::FOLDER,
+                                )
+                            });
+                            let x = (row_min.x + gut - ng.size().x - 10.0).max(row_min.x);
+                            ui.painter().galley(
+                                egui::pos2(x, r.rect.center().y - ng.size().y / 2.0),
+                                ng,
+                                crate::skin::ink::FOLDER.linear_multiply(0.8),
+                            );
+                            r
+                        })
+                        .inner
+                    } else {
+                        ui.add(egui::Label::new(job).selectable(true))
+                    };
+                    resp
+                } else {
+                    ui.add(egui::Label::new(text).selectable(true))
+                };
                 if copy_pressed && resp.hovered() && !selection_active(ui.ctx()) {
                     // AF-PR3A (review point 4): the selected-line copy rides
                     // the clipboard seam; the toast confirms the CONFIRMED
@@ -4106,9 +5442,16 @@ pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
 /// project page, and the live version line. Text is not selectable here
 /// (the AF-PR3B selection model); the links are native open-in-browser.
 pub fn help_tab(_app: &mut AppGui, ui: &mut egui::Ui) {
+    // ARC-124 phase 4: the book spread (06). Dark-only; Light keeps the
+    // classic reading column untouched.
+    let skin = crate::skin::active(ui.ctx());
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if skin {
+                help_tab_spread(ui);
+                return;
+            }
             // a reading column: the text is meant to be read, not scanned
             // across a 2560 px panel (the shared form width token funds it)
             let col = (ui.available_width() - crate::design::form::FIELD_W_NARROW).max(0.0) * 0.5;
@@ -4120,7 +5463,7 @@ pub fn help_tab(_app: &mut AppGui, ui: &mut egui::Ui) {
                             .clamp(crate::design::form::FIELD_W_NARROW, 720.0),
                     );
                     for block in crate::help::blocks() {
-                        render_help_block(ui, block);
+                        render_help_block(ui, block, false);
                     }
                     // the live version line (the document is static; the
                     // tab must state the version that is RUNNING)
@@ -4136,86 +5479,373 @@ pub fn help_tab(_app: &mut AppGui, ui: &mut egui::Ui) {
         });
 }
 
-fn render_help_block(ui: &mut egui::Ui, block: &crate::help::Block) {
+/// The skin's block weight for the two-leaf split (rough rendered lines).
+fn help_block_weight(block: &crate::help::Block) -> usize {
+    use crate::help::Block;
+    match block {
+        Block::H1(_) => 3,
+        Block::H2(_) => 3,
+        Block::H3(_) => 2,
+        Block::Para(segs) | Block::Bullet(segs) => {
+            let chars: usize = segs.iter().map(|s| s.plain().chars().count()).sum();
+            chars / 56 + 1
+        }
+        Block::Table { rows, .. } => rows.len() + 1,
+    }
+}
+
+/// The leaf split point: the H2 boundary whose prefix weight is closest to
+/// half the document (structural - never a per-content special case).
+fn help_split(blocks: &[crate::help::Block]) -> (usize, usize) {
+    let total: usize = blocks.iter().map(help_block_weight).sum();
+    let mut best = 0usize;
+    let mut best_d = usize::MAX;
+    let mut acc = 0usize;
+    for (i, b) in blocks.iter().enumerate() {
+        if i > 0 && matches!(b, crate::help::Block::H2(_)) {
+            let d = acc.abs_diff(total / 2);
+            if d < best_d {
+                best_d = d;
+                best = i;
+            }
+        }
+        acc += help_block_weight(b);
+    }
+    (best, blocks.len())
+}
+
+/// The rendered skinned help leaf (a book page column of the real document).
+fn help_leaf(ui: &mut egui::Ui, blocks: &[crate::help::Block], range: std::ops::Range<usize>) {
+    for block in &blocks[range] {
+        render_help_block(ui, block, true);
+    }
+}
+
+/// 06: `book.png` fitted inside the body; the live document rendered in
+/// dark ink on the leaves (>= 60 pt inside each leaf, clear of the spine,
+/// the ribbon and the tower art); one column reflows when narrow. The
+/// book scrolls WITH the text, so it is sized to the (cached) content
+/// height: frame 1 falls back to the viewport, the settled repaint is the
+/// one that ships.
+fn help_tab_spread(ui: &mut egui::Ui) {
+    let blocks = crate::help::blocks();
+    let avail = ui.available_rect_before_wrap();
+    let book_w = avail.width();
+    let book_img_h = book_w * (1024.0 / 1536.0);
+    let key = egui::Id::NULL.with("af124-help-content-h");
+    let cached = ui.ctx().data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    let est = if cached > 0.0 { cached } else { avail.height() };
+    crate::skin::ctl::book_spread(
+        ui,
+        egui::Rect::from_min_max(
+            avail.min,
+            egui::pos2(avail.max.x, avail.min.y + est.max(avail.height())),
+        ),
+        book_img_h,
+    );
+    let wide = book_w >= 900.0;
+    let leaf_w = if wide {
+        ((book_w * 0.5) - 96.0).clamp(260.0, 560.0)
+    } else {
+        (book_w - 76.0).clamp(240.0, 720.0)
+    };
+    let (li, n) = help_split(blocks);
+    if wide && li > 0 && li < n {
+        ui.horizontal(|ui| {
+            ui.add_space(66.0);
+            ui.vertical(|ui| {
+                ui.set_width(leaf_w);
+                help_leaf(ui, blocks, 0..li);
+            });
+            // the spine (stitching) strip between the leaves
+            ui.add_space(book_w * 0.5 - leaf_w - 66.0 - 26.0 + 30.0);
+            ui.vertical(|ui| {
+                ui.set_width(leaf_w);
+                help_leaf(ui, blocks, li..n);
+                // the live version line (the document is static; the tab
+                // must state the version that is RUNNING)
+                ui.add_space(crate::design::space::SECTION_TOP);
+                let ver = format!(
+                    "Addons Forever {}  -  app updates from https://github.com/{}",
+                    env!("CARGO_PKG_VERSION"),
+                    addons_forever_core::config::DEFAULT_UPDATE_REPO
+                );
+                ui.label(
+                    egui::RichText::new(ver)
+                        .small()
+                        .color(crate::skin::ink::PARCH_INK.linear_multiply(0.82)),
+                );
+            });
+        });
+    } else {
+        ui.horizontal(|ui| {
+            let pad = if wide { 66.0 } else { 34.0 };
+            ui.add_space(pad);
+            ui.vertical(|ui| {
+                ui.set_width(leaf_w);
+                help_leaf(ui, blocks, 0..n);
+                ui.add_space(crate::design::space::SECTION_TOP);
+                let ver = format!(
+                    "Addons Forever {}  -  app updates from https://github.com/{}",
+                    env!("CARGO_PKG_VERSION"),
+                    addons_forever_core::config::DEFAULT_UPDATE_REPO
+                );
+                ui.label(
+                    egui::RichText::new(ver)
+                        .small()
+                        .color(crate::skin::ink::PARCH_INK.linear_multiply(0.82)),
+                );
+            });
+        });
+    }
+    // settle the book height against the real content height (2-frame
+    // convergence; stable afterwards)
+    let h = (ui.cursor().min.y - avail.min.y).max(avail.height());
+    if (h - cached).abs() > 2.0 {
+        ui.ctx().data_mut(|d| d.insert_temp(key, h));
+        ui.ctx().request_repaint();
+    }
+}
+
+fn render_help_block(ui: &mut egui::Ui, block: &crate::help::Block, skin: bool) {
     use crate::help::Block;
     match block {
         Block::H1(segs) => {
             ui.add_space(crate::design::space::M);
-            ui.heading(help_rich(segs, true));
-            ui.separator();
+            if skin {
+                // Eczar on parchment (the guide's 33-36 pt heading) + the
+                // mockup's beaded rule under the title
+                let edge = ui.available_rect_before_wrap().max.x;
+                let h = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(help_rich(segs, false).text().to_string())
+                            .font(crate::skin::font::parch_heading())
+                            .color(crate::skin::ink::PARCH_HEAD),
+                    )
+                    .selectable(false),
+                );
+                crate::skin::ctl::heading_rule(
+                    ui,
+                    h.rect.center().y + h.rect.height() * 0.62,
+                    h.rect.max.x + 10.0,
+                    edge - 8.0,
+                );
+            } else {
+                ui.heading(help_rich(segs, true));
+                ui.separator();
+            }
         }
         Block::H2(segs) => {
             ui.add_space(crate::design::space::SECTION_TOP);
-            ui.heading(help_rich(segs, true));
+            if skin {
+                let edge = ui.available_rect_before_wrap().max.x;
+                let h = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(help_rich(segs, false).text())
+                            .font(crate::skin::font::parch_heading())
+                            .color(crate::skin::ink::PARCH_HEAD),
+                    )
+                    .selectable(false),
+                );
+                crate::skin::ctl::heading_rule(
+                    ui,
+                    h.rect.center().y + h.rect.height() * 0.62,
+                    h.rect.max.x + 10.0,
+                    edge - 8.0,
+                );
+            } else {
+                ui.heading(help_rich(segs, true));
+            }
         }
         Block::H3(segs) => {
             ui.add_space(crate::design::space::L);
-            ui.label(
-                help_rich(segs, true)
-                    .strong()
-                    .size(crate::design::r#type::BODY_PT),
-            );
+            if skin {
+                ui.label(
+                    egui::RichText::new(help_rich(segs, false).text())
+                        .font(egui::FontId::new(
+                            19.0,
+                            egui::FontFamily::Name(crate::skin::font::LORA_BOLD.into()),
+                        ))
+                        .color(crate::skin::ink::PARCH_HEAD),
+                );
+            } else {
+                ui.label(
+                    help_rich(segs, true)
+                        .strong()
+                        .size(crate::design::r#type::BODY_PT),
+                );
+            }
         }
         Block::Para(segs) => {
-            render_help_inlines(ui, segs);
+            render_help_inlines(ui, segs, skin);
         }
         Block::Bullet(segs) => {
             ui.horizontal(|ui| {
-                ui.label("\u{2022}");
-                render_help_inlines(ui, segs);
+                if skin {
+                    ui.label(
+                        egui::RichText::new("\u{2022}")
+                            .font(crate::skin::font::help_body())
+                            .color(crate::skin::ink::PARCH_HEAD),
+                    );
+                } else {
+                    ui.label("\u{2022}");
+                }
+                render_help_inlines(ui, segs, skin);
             });
         }
         Block::Table { header, rows } => {
             ui.add_space(crate::design::space::M);
             let cols = header.len().max(rows.first().map_or(1, |r| r.len()));
+            // the mockup's row seam: the stripe rides the Grid as a faint
+            // parchment tint (a hairline would need a post-paint over the
+            // cells; the tint marks the rhythm the same way)
+            let saved_faint = if skin {
+                let v = ui.visuals_mut();
+                let saved = v.faint_bg_color;
+                v.faint_bg_color = egui::Color32::from_rgba_unmultiplied(0x6E, 0x40, 0x1C, 26);
+                Some(saved)
+            } else {
+                None
+            };
+            let key_gap = if skin { 42.0 } else { crate::design::space::XL };
+            // inside the book's leaf the columns must WRAP into the page
+            // (the classic path keeps its unconstrained layout)
+            let col_cap = if skin {
+                ((ui.available_width() - key_gap) / 2.0).max(180.0)
+            } else {
+                f32::INFINITY
+            };
             egui::Grid::new("help-table")
                 .num_columns(cols)
-                .spacing([crate::design::space::XL, crate::design::space::S])
+                .max_col_width(col_cap)
+                .spacing([key_gap, crate::design::space::S])
                 .striped(true)
                 .show(ui, |ui| {
                     for cell in header {
-                        ui.strong(help_rich(cell, true));
+                        if skin {
+                            ui.label(
+                                egui::RichText::new(help_rich(cell, false).text())
+                                    .font(egui::FontId::new(
+                                        15.5,
+                                        egui::FontFamily::Name(crate::skin::font::LORA_BOLD.into()),
+                                    ))
+                                    .color(crate::skin::ink::PARCH_HEAD),
+                            );
+                        } else {
+                            ui.strong(help_rich(cell, true));
+                        }
                     }
                     if !header.is_empty() {
                         ui.end_row();
                     }
                     for row in rows {
-                        for cell in row {
-                            render_help_cell(ui, cell);
+                        for (ci, cell) in row.iter().enumerate() {
+                            // both columns wrap inside the page (mono keys,
+                            // prose actions) so nothing runs off the leaf
+                            let wrap = if skin { Some((col_cap, ci == 0)) } else { None };
+                            render_help_cell(ui, cell, skin, wrap);
                         }
                         ui.end_row();
                     }
                 });
+            if let Some(saved) = saved_faint {
+                ui.visuals_mut().faint_bg_color = saved;
+            }
         }
     }
 }
 
 /// A table cell: code segments get the chip treatment (the shortcuts
-/// column reads as keys, the description stays prose).
-fn render_help_cell(ui: &mut egui::Ui, cell: &[crate::help::Seg]) {
+/// column reads as keys, the description stays prose). Inside the book's
+/// leaf the prose cells take a pinned width so the text WRAPS into the
+/// page instead of running off it (`wrap_w`).
+fn render_help_cell(
+    ui: &mut egui::Ui,
+    cell: &[crate::help::Seg],
+    skin: bool,
+    wrap_w: Option<(f32, bool)>,
+) {
     use crate::help::Seg;
+    if let Some((w, mono)) = wrap_w {
+        // one wrapped label per cell: the keys column runs mono + heading
+        // ink (it can break across lines instead of truncating), the prose
+        // column runs Lato + body ink
+        let text: String = cell
+            .iter()
+            .map(|seg| seg.plain())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let _ = ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                ui.label(if mono {
+                    egui::RichText::new(text)
+                        .font(egui::FontId::new(
+                            13.5,
+                            egui::FontFamily::Name(crate::skin::font::MONO.into()),
+                        ))
+                        .color(crate::skin::ink::PARCH_HEAD)
+                } else {
+                    egui::RichText::new(text)
+                        .font(crate::skin::font::value())
+                        .color(crate::skin::ink::PARCH_INK)
+                });
+            });
+        });
+        return;
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = crate::design::space::XS;
         for seg in cell {
             match seg {
                 Seg::Code(t) => {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(t.clone())
-                                .monospace()
-                                .small()
-                                .color(ui.visuals().strong_text_color()),
-                        )
-                        .truncate()
-                        .selectable(false),
-                    );
+                    if skin {
+                        // the key column: parchment-ink headings, the mono
+                        // face the mockup's shortcuts column uses
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(t.clone())
+                                    .font(egui::FontId::new(
+                                        13.5,
+                                        egui::FontFamily::Name(crate::skin::font::MONO.into()),
+                                    ))
+                                    .color(crate::skin::ink::PARCH_HEAD),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                    } else {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(t.clone())
+                                    .monospace()
+                                    .small()
+                                    .color(ui.visuals().strong_text_color()),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                    }
                 }
                 other => {
-                    let mut txt = egui::RichText::new(other.plain()).small();
-                    if matches!(other, Seg::Strong(_)) {
-                        txt = txt.strong();
+                    if skin {
+                        let fam = if matches!(other, Seg::Strong(_)) {
+                            crate::skin::font::LATO_BOLD
+                        } else {
+                            crate::skin::font::LATO
+                        };
+                        ui.label(
+                            egui::RichText::new(other.plain())
+                                .font(egui::FontId::new(15.5, egui::FontFamily::Name(fam.into())))
+                                .color(crate::skin::ink::PARCH_INK),
+                        );
+                    } else {
+                        let mut txt = egui::RichText::new(other.plain()).small();
+                        if matches!(other, Seg::Strong(_)) {
+                            txt = txt.strong();
+                        }
+                        ui.label(txt);
                     }
-                    ui.label(txt);
                 }
             }
         }
@@ -4240,7 +5870,7 @@ fn help_rich(segs: &[crate::help::Seg], base_strong: bool) -> egui::RichText {
     }
 }
 
-fn render_help_inlines(ui: &mut egui::Ui, segs: &[crate::help::Seg]) {
+fn render_help_inlines(ui: &mut egui::Ui, segs: &[crate::help::Seg], skin: bool) {
     use crate::help::Seg;
     // links split the paragraph into label runs + native open-in-browser
     // links (egui's Hyperlink asks the shell - the same path the tray and
@@ -4249,7 +5879,27 @@ fn render_help_inlines(ui: &mut egui::Ui, segs: &[crate::help::Seg]) {
     let flush = |ui: &mut egui::Ui, buf: &mut Vec<&Seg>| {
         if !buf.is_empty() {
             let owned: Vec<Seg> = buf.drain(..).cloned().collect();
-            ui.label(help_rich(&owned, false));
+            if skin {
+                // Lora on parchment (the guide's help body); a Strong run
+                // within the paragraph switches to the bold face
+                let strong = owned.iter().any(|s| matches!(s, Seg::Strong(_)));
+                let fam = if strong {
+                    crate::skin::font::LORA_BOLD
+                } else {
+                    crate::skin::font::LORA
+                };
+                let text: String = owned.iter().map(|s| s.plain()).collect();
+                ui.label(
+                    egui::RichText::new(text)
+                        .font(egui::FontId::new(
+                            crate::skin::font::HELP_BODY_PT,
+                            egui::FontFamily::Name(fam.into()),
+                        ))
+                        .color(crate::skin::ink::PARCH_INK),
+                );
+            } else {
+                ui.label(help_rich(&owned, false));
+            }
         }
     };
     for seg in segs {
@@ -4258,10 +5908,21 @@ fn render_help_inlines(ui: &mut egui::Ui, segs: &[crate::help::Seg]) {
             let label = url
                 .trim_start_matches("https://")
                 .trim_start_matches("http://");
-            ui.add(egui::Hyperlink::from_label_and_url(
-                egui::RichText::new(label).color(ui.visuals().hyperlink_color),
-                url.clone(),
-            ));
+            let link_ink = if skin {
+                crate::skin::ink::PARCH_HEAD
+            } else {
+                ui.visuals().hyperlink_color
+            };
+            let link = egui::RichText::new(label).color(link_ink);
+            let link = if skin {
+                link.font(egui::FontId::new(
+                    crate::skin::font::HELP_BODY_PT,
+                    egui::FontFamily::Name(crate::skin::font::LORA_BOLD.into()),
+                ))
+            } else {
+                link
+            };
+            ui.add(egui::Hyperlink::from_label_and_url(link, url.clone()));
         } else {
             buf.push(seg);
         }

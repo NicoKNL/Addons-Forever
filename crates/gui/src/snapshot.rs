@@ -493,11 +493,14 @@ fn fixture_app(tab: Tab) -> AppGui {
     app.tab = tab;
     app.logs = std::collections::VecDeque::from_iter(
         [
-            "Session start (pid 4242, v0.4.0, Linux)",
-            "Startup: 1.60.1 (ptr 16001) from the ini",
-            "Scanned 46 addons in 0.42s (338 KB TOC data)",
-            "Cached latest files for 46 addons",
-            "Checked 46 addons: 11 updates found (14.4 MB to download)",
+            "addons-forever 0.4.0 starting",
+            "[12:25:29] watching the AddOns folder (offline fixture)",
+            "[12:25:30] listed 46 addons from disk; identifying sources in the background",
+            "[12:25:47] identified sources: 45 matched, 1 unmanaged",
+            "[12:25:47] 11 update(s) available",
+            "[12:25:59] Check updates: 11 available",
+            "cached latest files for 46 addons",
+            "[12:26:02] fetching one file failed: network offline (fixture)",
         ]
         .iter()
         .map(|s| s.to_string()),
@@ -557,6 +560,84 @@ fn snap_remove(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
     eprintln!("snapshot: {path}");
 }
 
+/// Screen 03: the results state. The fixtures seed the SAME structures the
+/// worker's search result fills (an offline scratch fixture, no network).
+fn snap_discover_results(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
+    std::fs::create_dir_all(out_dir()).ok();
+    let mut app = fixture_app(Tab::Discover);
+    let item = |id: &str, n: &str, a: &str, d: &str, dl: i64, mb: u64, days: i64, site: bool| {
+        addons_forever_core::types::SearchItem {
+            provider: ProviderKind::Curse,
+            external_id: id.into(),
+            name: n.into(),
+            author: Some(a.into()),
+            description: Some(d.into()),
+            downloads: Some(dl),
+            icon_url: None,
+            site_url: site.then(|| format!("https://example.invalid/{id}")),
+            updated_at: Some(chrono::Utc::now().timestamp() - days * 86_400),
+            latest_version: None,
+            size: Some(mb * 1_048_576),
+        }
+    };
+    app.discover.query = "map".into();
+    app.discover.total = 4;
+    app.discover.items = vec![
+        // one result matches an installed fixture addon (the Installed verb)
+        item(
+            "1011",
+            "Open World Map",
+            "OpenMap",
+            "Browse detailed zone maps.",
+            190_890,
+            562,
+            3,
+            true,
+        ),
+        item(
+            "2001",
+            "Leatrix Maps",
+            "Leatrix",
+            "Explore the world map, terrain and scale.",
+            21_580_043,
+            58,
+            1,
+            true,
+        ),
+        item(
+            "2002",
+            "TomTom",
+            "Cladhaire",
+            "Add waypoints and a direction arrow.",
+            18_744_913,
+            1,
+            4,
+            true,
+        ),
+        item(
+            "2003",
+            "HandyNotes",
+            "Nevcairiel",
+            "Place your own notes on the map.",
+            14_019_882,
+            1,
+            2,
+            false,
+        ),
+    ];
+    let (w, h, buf) = render(&mut app, size, ppp, dark);
+    let path = format!(
+        "{}/{}-{}x{}-p{}.png",
+        out_dir(),
+        name,
+        size[0] as i32,
+        size[1] as i32,
+        ppp
+    );
+    write_png(&path, w, h, &buf);
+    eprintln!("snapshot: {path}");
+}
+
 #[test]
 fn af124_snapshots() {
     if std::env::var_os("AF_SNAPSHOT").is_none() {
@@ -565,9 +646,37 @@ fn af124_snapshots() {
     snap("01-my-addons", Tab::Addons, [1440.0, 1040.0], 1.0, true);
     snap("08-compact", Tab::Addons, [820.0, 540.0], 1.0, true);
     snap("02-discover", Tab::Discover, [1440.0, 1040.0], 1.0, true);
+    snap_discover_results("03-search-results", [1440.0, 1040.0], 1.0, true);
     snap("04-settings", Tab::Settings, [1440.0, 1040.0], 1.0, true);
     snap("05-log", Tab::Log, [1440.0, 1040.0], 1.0, true);
     snap("06-help", Tab::Help, [1440.0, 1040.0], 1.0, true);
     snap("01-light", Tab::Addons, [1440.0, 1040.0], 1.0, false);
+    snap(
+        "04-settings-light",
+        Tab::Settings,
+        [1440.0, 1040.0],
+        1.0,
+        false,
+    );
+    snap(
+        "02-discover-light",
+        Tab::Discover,
+        [1440.0, 1040.0],
+        1.0,
+        false,
+    );
+    snap("08-compact-light", Tab::Addons, [820.0, 540.0], 1.0, false);
+    // the verification checklist's battery: extra window widths and OS
+    // scaling (ppp 1.5 = 150%, 2.0 = 200%); the fixtures stay offline.
+    snap("01-1280", Tab::Addons, [1280.0, 860.0], 1.0, true);
+    snap("01-2560", Tab::Addons, [2560.0, 1440.0], 1.0, true);
+    snap("02-discover-2560", Tab::Discover, [2560.0, 1440.0], 1.0, true);
+    snap("04-1280", Tab::Settings, [1280.0, 860.0], 1.0, true);
+    snap("06-1280", Tab::Help, [1280.0, 860.0], 1.0, true);
+    snap("01-scale150", Tab::Addons, [1440.0, 1040.0], 1.5, true);
+    snap("01-scale200", Tab::Addons, [1440.0, 1040.0], 2.0, true);
+    snap("04-scale150", Tab::Settings, [1440.0, 1040.0], 1.5, true);
+    snap("05-scale150", Tab::Log, [1440.0, 1040.0], 1.5, true);
+    snap("08-scale150", Tab::Addons, [820.0, 540.0], 1.5, true);
     snap_remove("07-remove", [1440.0, 1040.0], 1.0, true);
 }
