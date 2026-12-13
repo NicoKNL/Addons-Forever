@@ -1222,6 +1222,10 @@ pub struct AppGui {
     pub filter_focus_request: bool,
     /// key -> (phase, fraction 0..1) for addons currently downloading/installing.
     pub busy: std::collections::BTreeMap<String, (String, f32)>,
+    /// ARC-124: the vanilla skin is the active chrome this frame (set by
+    /// `paint_vanilla_backdrop`: Dark + the frame up). The skinned widgets
+    /// (phases 2+) gate on this; Light keeps the classic controls untouched.
+    pub skin_on: bool,
     /// value of [ui] scale currently applied via egui zoom_factor
     pub applied_scale: f32,
     /// value of [ui] theme currently applied via egui's theme preference
@@ -1361,6 +1365,7 @@ impl AppGui {
             row_focus_request: None,
             filter_focus_request: false,
             busy: Default::default(),
+            skin_on: false,
             applied_scale: -1.0,
             applied_theme: None,
             scanning: false,
@@ -1491,6 +1496,7 @@ impl AppGui {
             row_focus_request: None,
             filter_focus_request: false,
             busy: Default::default(),
+            skin_on: false,
             applied_scale: -1.0,
             applied_theme: None,
             scanning: false,
@@ -2542,12 +2548,27 @@ impl AppGui {
             self.updates.len(),
         );
         ui.horizontal(|ui| {
+            let skin = self.skin_on;
             let scan_lbl = if scanning { "Scanning\u{2026}" } else { "Scan" };
-            if ui
-                .add_enabled(
+            let scan_resp = if skin {
+                crate::skin::ctl::button(
+                    ui,
+                    crate::skin::ctl::Part::Steel,
+                    scan_lbl,
+                    &crate::skin::font::action(),
+                    crate::skin::ink::GOLD,
+                    ch,
+                    13.0,
+                    gates.scan_enabled,
+                    Some("scan"),
+                )
+            } else {
+                ui.add_enabled(
                     gates.scan_enabled,
                     egui::Button::new(scan_lbl).min_size(egui::vec2(0.0, ch)),
                 )
+            };
+            if scan_resp
                 .on_hover_text(if self.enrich.running && !scanning {
                     STARTUP_JOB_TIP.to_string()
                 } else {
@@ -2563,11 +2584,25 @@ impl AppGui {
             } else {
                 "Check updates"
             };
-            if ui
-                .add_enabled(
+            let chk_resp = if skin {
+                crate::skin::ctl::button(
+                    ui,
+                    crate::skin::ctl::Part::Steel,
+                    chk_lbl,
+                    &crate::skin::font::action(),
+                    crate::skin::ink::GOLD,
+                    ch,
+                    13.0,
+                    gates.check_enabled,
+                    Some("refresh"),
+                )
+            } else {
+                ui.add_enabled(
                     gates.check_enabled,
                     egui::Button::new(chk_lbl).min_size(egui::vec2(0.0, ch)),
                 )
+            };
+            if chk_resp
                 .on_hover_text(if self.enrich.running && !checking {
                     STARTUP_JOB_TIP.to_string()
                 } else {
@@ -2587,11 +2622,25 @@ impl AppGui {
             // AF-UI2-C3 (AFUI-8): the app's primary verb gets the tokenized
             // accent fill + 1 px outline (F-02) - no longer pixel-identical
             // to the gray secondary verbs beside it
-            if ui
-                .add_enabled(
+            let upd_resp = if skin {
+                crate::skin::ctl::button(
+                    ui,
+                    crate::skin::ctl::Part::Crimson,
+                    &label,
+                    &crate::skin::font::action(),
+                    crate::skin::ink::IVORY,
+                    ch,
+                    13.0,
+                    gates.apply_enabled,
+                    Some("up"),
+                )
+            } else {
+                ui.add_enabled(
                     gates.apply_enabled,
                     tabs::primary_button(label, ch, ui.visuals().dark_mode),
                 )
+            };
+            if upd_resp
                 .on_hover_text(if applying {
                     crate::design::tip(
                         "An install batch is already running",
@@ -2613,12 +2662,60 @@ impl AppGui {
             // AF-UX3b spec 7: adaptive filter width (the clear button gets
             // its reserve inside `filter_field_w`)
             let fw = tabs::filter_field_w(ui.available_width());
-            let field = ui.add_sized(
-                [fw, ch],
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("filter addons\u{2026}")
-                    .margin(egui::Margin::symmetric(FIELD_PAD_I8, FIELD_PAD_I8)),
-            );
+            let field_rect = {
+                let mut r = ui.available_rect_before_wrap();
+                r.max = r.min + egui::vec2(fw, ch);
+                r
+            };
+            let field = if skin {
+                crate::skin::ctl::paint_face(ui, crate::skin::ctl::Part::Inset, field_rect, false);
+                // the native caret/selection/editing stay egui's own; only the
+                // well is the art, so strip the widget's own frame fill for
+                // this one add (mutate -> add -> restore on the same ui)
+                let mut vs = egui::Visuals::clone(ui.visuals());
+                for cls in [
+                    &mut vs.widgets.noninteractive,
+                    &mut vs.widgets.inactive,
+                    &mut vs.widgets.hovered,
+                    &mut vs.widgets.active,
+                ] {
+                    cls.bg_fill = egui::Color32::TRANSPARENT;
+                    cls.weak_bg_fill = egui::Color32::TRANSPARENT;
+                    cls.bg_stroke = egui::Stroke::NONE;
+                }
+                vs.override_text_color = Some(crate::skin::ink::IVORY);
+                let saved = std::mem::replace(ui.visuals_mut(), vs);
+                // the magnifier column (a wider left margin) is reserved INSIDE
+                // the field: the box stays [fw, ch] so no layout probe moves
+                let resp = ui.add_sized(
+                    [fw, ch],
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("filter addons\u{2026}")
+                        .margin(egui::Margin {
+                            left: 26,
+                            right: FIELD_PAD_I8,
+                            top: FIELD_PAD_I8,
+                            bottom: FIELD_PAD_I8,
+                        }),
+                );
+                *ui.visuals_mut() = saved;
+                // the mockup's filter-well decorations: the brass magnifier
+                // (left) + the accelerator hint (right) - pure overlay, the
+                // field's own box and caret are untouched
+                crate::skin::ctl::field_ornaments(ui, field_rect, "Ctrl+F");
+                if resp.has_focus() {
+                    crate::skin::paint_focus_ring(ui.painter(), field_rect, 2.0);
+                }
+                resp
+            } else {
+                ui.add_sized(
+                    [fw, ch],
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("filter addons\u{2026}")
+                        .margin(egui::Margin::symmetric(FIELD_PAD_I8, FIELD_PAD_I8)),
+                )
+            };
+
             // AF-PR3B (item 2): the field's value for the copy shortcut
             let filter_txt = self.filter.clone();
             self.register_field_text(field.id, &filter_txt);
@@ -2626,7 +2723,21 @@ impl AppGui {
             // is something to clear - no phantom tab stop at an empty
             // filter
             if show_filter_clear(&self.filter) {
-                let clear = ui.button("✕");
+                let clear = if skin {
+                    crate::skin::ctl::button(
+                        ui,
+                        crate::skin::ctl::Part::Steel,
+                        "\u{2715}",
+                        &crate::skin::font::row_action(),
+                        crate::skin::ink::IVORY,
+                        ch,
+                        8.0,
+                        true,
+                        None,
+                    )
+                } else {
+                    ui.button("\u{2715}")
+                };
                 // AF-P3-b spec 3: glyph-only button -> explicit a11y name
                 tabs::set_a11y_label(&clear, egui::Role::Button, true, "Clear the filter".into());
                 clear.clone().on_hover_text(clear_filter_tip());
@@ -3121,8 +3232,12 @@ impl AppGui {
     /// fills transparent, keeping the exact margins).
     pub fn paint_vanilla_backdrop(&mut self, ui: &mut egui::Ui) -> bool {
         if !ui.visuals().dark_mode {
+            self.skin_on = false;
+            crate::skin::set_active(ui.ctx(), false);
             return false;
         }
+        self.skin_on = true;
+        crate::skin::set_active(ui.ctx(), true);
         let screen = ui.available_rect_before_wrap();
         let tex = crate::skin::textures(ui.ctx());
         let bg = ui.ctx().layer_painter(egui::LayerId::background());

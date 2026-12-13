@@ -210,6 +210,25 @@ pub fn stop_button(min_h: f32, dark: bool) -> egui::Button<'static> {
         .min_size(egui::vec2(0.0, min_h))
 }
 
+/// ARC-124: one row verb button, skin-aware. `skin` paints the `slim`/`update`
+/// face behind a frameless button of the SAME box the classic `small_button`
+/// allocates (see `skin::ctl::row_verb`), so the Actions-column reserve and
+/// `remove_fits_inline` stay bit-identical; the classic path is unchanged.
+fn row_verb(
+    ui: &mut egui::Ui,
+    skin: bool,
+    part: crate::skin::ctl::Part,
+    label: &str,
+    ink: egui::Color32,
+    enabled: bool,
+) -> egui::Response {
+    if skin {
+        crate::skin::ctl::row_verb(ui, part, label, ink, enabled)
+    } else {
+        ui.add_enabled(enabled, egui::Button::new(label).small())
+    }
+}
+
 /// AF-UI2-P1 (P1-1): the primary-styled action's min height (the filter-empty
 /// `Clear filter` button, the Settings `Save settings`). `space::L` (8 pt)
 /// is the standard gap above a primary action in a centered empty state.
@@ -824,6 +843,39 @@ fn addons_tab_inner(
     let row_h = addon_row_height_measured(ui.ctx(), density, app.cfg.ui.scale);
     let first_row_gap = header_first_row_gap(app.cfg.ui.scale);
     let heights = (0..rows.len()).map(move |i| if i == 0 { row_h + first_row_gap } else { row_h });
+    // ARC-124 phase 2/4: the bronze table-head band under the header row.
+    // Painted BEFORE the builder borrows `ui` on the same insertion-ordered
+    // layer, so it sits behind the header cells' live labels, sort carets and
+    // the selection band - pure decoration, no layout change.
+    if app.skin_on {
+        let avail = ui.available_rect_before_wrap();
+        let header_h = table_header_height(app.cfg.ui.scale);
+        // the solid table ground (the mockup's `#1E2123` even-row field; the
+        // skin's scoped `faint_bg_color` supplies the `#121517` odd rows)
+        crate::skin::ctl::paint_table_ground(ui, avail);
+        let band = egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), header_h + 1.0));
+        // the column boundaries the divider ticks ride (the checkbox column
+        // then the six data columns)
+        let mut boundaries = vec![avail.min.x + AUTO_W];
+        let mut x = avail.min.x + AUTO_W;
+        for cw in w.iter() {
+            x += *cw;
+            boundaries.push(x);
+        }
+        crate::skin::ctl::table_head_band(ui, band, &boundaries, app.cfg.ui.scale);
+    }
+    // the skin's scoped stripe + selected-row wash (the mockup's bronze
+    // selection); applied to THIS table's `ui` only, so the global contrast
+    // tokens `apply_theme` sets (and its tests) are untouched
+    let saved_faint = if app.skin_on {
+        let v = ui.visuals_mut();
+        let saved = (v.faint_bg_color, v.selection.bg_fill);
+        v.faint_bg_color = crate::skin::ink::ROW_ODD;
+        v.selection.bg_fill = crate::skin::ink::SEL_LEFT;
+        Some(saved)
+    } else {
+        None
+    };
     TableBuilder::new(ui)
         .striped(true)
         .id_salt("addons-table")
@@ -1376,21 +1428,37 @@ fn addons_tab_inner(
                         // AF-UI2-C3 (INT-13): the 21 px action buttons get a
                         // 22 px press floor - the pressed state reads as a press
                         ui.spacing_mut().interact_size.y = crate::design::control::ACTION_MIN_H;
+                        // ARC-124: the skin paints the slim/update face behind
+                        // the same box; the classic path stays exactly as is.
+                        let sk = app.skin_on;
+                        let verb_ink = crate::skin::ink::GOLD;
                         if has_update
-                            && ui
-                                .small_button("Update")
-                                .on_hover_text(format!("Install update for {}", a.name))
-                                .clicked()
+                            && row_verb(
+                                ui,
+                                sk,
+                                crate::skin::ctl::Part::Update,
+                                "Update",
+                                crate::skin::ink::IVORY,
+                                true,
+                            )
+                            .on_hover_text(format!("Install update for {}", a.name))
+                            .clicked()
                         {
                             // AF-UI2-C1 (AFUI-1a): single installs arm the
                             // apply phase (the singleton closes itself).
                             app.applying.start(1);
                             cmds.push(Cmd::ApplyKey(a.key.clone()));
                         }
-                        if ui
-                            .small_button(NOTES_BUTTON_LABEL)
-                            .on_hover_text(NOTES_BUTTON_HOVER)
-                            .clicked()
+                        if row_verb(
+                            ui,
+                            sk,
+                            crate::skin::ctl::Part::Slim,
+                            NOTES_BUTTON_LABEL,
+                            verb_ink,
+                            true,
+                        )
+                        .on_hover_text(NOTES_BUTTON_HOVER)
+                        .clicked()
                         {
                             cmds.push(Cmd::Changelog { key: a.key.clone() });
                         }
@@ -1400,15 +1468,28 @@ fn addons_tab_inner(
                         // mouse-only confirm rule inside the menu)
                         if compact {
                             if let Some(url) = a.site_url.clone().or(a.repo_url.clone()) {
-                                if ui
-                                    .small_button("Web")
-                                    .on_hover_text("Open project page")
-                                    .clicked()
+                                if row_verb(
+                                    ui,
+                                    sk,
+                                    crate::skin::ctl::Part::Slim,
+                                    "Web",
+                                    verb_ink,
+                                    true,
+                                )
+                                .on_hover_text("Open project page")
+                                .clicked()
                                 {
                                     let _ = open::that(&url);
                                 }
                             }
-                            let more = ui.small_button("\u{22ef}");
+                            let more = row_verb(
+                                ui,
+                                sk,
+                                crate::skin::ctl::Part::Slim,
+                                "\u{22ef}",
+                                verb_ink,
+                                true,
+                            );
                             set_a11y_label(
                                 &more,
                                 egui::Role::Button,
@@ -1443,25 +1524,43 @@ fn addons_tab_inner(
                             });
                         } else {
                             // AF-UX3b spec 5: per-row trace, openable from the row
-                            if ui
-                                .small_button("Trace")
-                                .on_hover_text("Log lines for this addon")
-                                .clicked()
+                            if row_verb(
+                                ui,
+                                sk,
+                                crate::skin::ctl::Part::Slim,
+                                "Trace",
+                                verb_ink,
+                                true,
+                            )
+                            .on_hover_text("Log lines for this addon")
+                            .clicked()
                             {
                                 trace_req = Some((a.key.clone(), a.name.clone()));
                             }
                             if let Some(url) = a.site_url.clone().or(a.repo_url.clone()) {
-                                if ui
-                                    .small_button("Web")
-                                    .on_hover_text("Open project page")
-                                    .clicked()
+                                if row_verb(
+                                    ui,
+                                    sk,
+                                    crate::skin::ctl::Part::Slim,
+                                    "Web",
+                                    verb_ink,
+                                    true,
+                                )
+                                .on_hover_text("Open project page")
+                                .clicked()
                                 {
                                     let _ = open::that(&url);
                                 }
                             }
-                            let options = ui
-                                .small_button("Options")
-                                .on_hover_text("Options: channel / ignore / source");
+                            let options = row_verb(
+                                ui,
+                                sk,
+                                crate::skin::ctl::Part::Slim,
+                                "Options",
+                                verb_ink,
+                                true,
+                            )
+                            .on_hover_text("Options: channel / ignore / source");
                             if options.clicked() {
                                 // AF-UI2-C2 (AFUI-4): focus returns here on close
                                 app.modal_return_focus = Some(options.id);
@@ -1479,16 +1578,29 @@ fn addons_tab_inner(
                             // travels with the verb into the `.`-menu.
                             let room_w = ui.available_width();
                             if remove_fits_inline(room_w, ui, app.cfg.ui.scale) {
-                                let remove = ui
-                                    .small_button("Remove")
-                                    .on_hover_text("Remove this addon (asks first)");
+                                let remove = row_verb(
+                                    ui,
+                                    sk,
+                                    crate::skin::ctl::Part::Slim,
+                                    "Remove",
+                                    crate::skin::ink::REMOVE,
+                                    true,
+                                )
+                                .on_hover_text("Remove this addon (asks first)");
                                 if remove.clicked() {
                                     // AF-UI2-C2 (AFUI-4): focus returns here on close
                                     app.modal_return_focus = Some(remove.id);
                                     acts.push(Act::ConfirmUninstall(a.key.clone(), a.name.clone()));
                                 }
                             } else {
-                                let more = ui.small_button("\u{22ef}");
+                                let more = row_verb(
+                                    ui,
+                                    sk,
+                                    crate::skin::ctl::Part::Slim,
+                                    "\u{22ef}",
+                                    verb_ink,
+                                    true,
+                                );
                                 set_a11y_label(
                                     &more,
                                     egui::Role::Button,
@@ -1522,7 +1634,16 @@ fn addons_tab_inner(
             });
         });
 
+    // restore the scoped table stripe/selection once the build has consumed
+    // them, so nothing downstream on this `ui` inherits the skin wash
+    if let Some((faint, sel)) = saved_faint {
+        let v = ui.visuals_mut();
+        v.faint_bg_color = faint;
+        v.selection.bg_fill = sel;
+    }
+
     // AF-UI2-C2 (AFUI-5): the arrow layer's focus request (the target row
+
     // was built this frame under the stable checkbox id)
     if let Some(id) = app.row_focus_request.take() {
         ui.ctx().memory_mut(|m| m.request_focus(id));
@@ -2270,12 +2391,21 @@ fn header_cell(
     let w = (w - if active { HEADER_CARET_GUTTER } else { 0.0 }).max(12.0);
     // one styled section (the old RichText: weak / strong-when-active)
     let mut job = egui::text::LayoutJob::default();
+    let skin = crate::skin::active(ui.ctx());
     job.append(
         label,
         0.0,
         egui::TextFormat::simple(
             ui.style().text_styles[&egui::TextStyle::Body].clone(),
-            if active {
+            if skin {
+                // the bronze-head labels are the heading gold (the mockup),
+                // the active column the brighter focus gold
+                if active {
+                    crate::skin::ink::FOCUS
+                } else {
+                    crate::skin::ink::GOLD
+                }
+            } else if active {
                 ui.visuals().strong_text_color()
             } else {
                 ui.visuals().weak_text_color()

@@ -291,6 +291,21 @@ pub fn textures(ctx: &egui::Context) -> Arc<SkinTextures> {
     t
 }
 
+/// Whether the vanilla skin is the active chrome this frame, mirrored into
+/// the context so free widget helpers (header cells, row painters) that have
+/// no `AppGui` handle can gate on it. Set by `paint_vanilla_backdrop`.
+pub fn set_active(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("af-skin-active"), on));
+}
+
+/// Read the frame's skin-active mirror (false until the backdrop sets it).
+pub fn active(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<bool>(egui::Id::NULL.with("af-skin-active"))
+            .unwrap_or(false)
+    })
+}
+
 /// The nine-slice source cuts per part shape, in source pixels from both
 /// opposing edges (the guide's measured table), stored as logical-point caps
 /// (the source is 2x, so `px / 2` points on each destination end).
@@ -768,4 +783,371 @@ pub fn paint_hover_rim(painter: &egui::Painter, rect: Rect) {
 /// The window-size class driving the compact geometry switches.
 pub fn compact(width_pt: f32) -> bool {
     width_pt < 1100.0
+}
+
+/// The reusable control painters (phase 2). Every helper paints the supplied
+/// nine-slice face + the guide's interaction feedback (hover rim, press
+/// darken, focus ring) on `ui.painter()` and places the REAL egui widget into
+/// the same rect with its own frame off, so the Response, hit area, focus,
+/// keyboard and accessibility metadata stay egui's; the face is painted
+/// BEFORE the glyph (insertion order = z) and the state overlays are painted
+/// on the border after the Response exists.
+pub mod ctl {
+    use super::{
+        ink, paint_focus_ring, paint_hover_rim, paint_nine, textures, SkinTextures, State,
+    };
+    use egui::{Color32, FontId, Pos2, Rect, Stroke, TextureHandle};
+
+    /// Which supplied part paints a control's face.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Part {
+        /// raised iron - the secondary verbs
+        Steel,
+        /// lacquer-red - the one main action
+        Crimson,
+        /// the neutral row control
+        Slim,
+        /// the short red row control
+        Update,
+        /// the recessed field well
+        Inset,
+    }
+
+    impl Part {
+        fn geom(self) -> ([u32; 2], (f32, f32)) {
+            use super::{cuts, px};
+            match self {
+                Part::Steel => (px::STEEL, cuts::STEEL),
+                Part::Crimson => (px::CRIMSON, cuts::CRIMSON),
+                Part::Slim => (px::SLIM, cuts::SLIM),
+                Part::Update => (px::UPDATE, cuts::UPDATE),
+                Part::Inset => (px::INSET, cuts::INSET),
+            }
+        }
+        fn tex<'a>(&self, t: &'a SkinTextures) -> &'a TextureHandle {
+            match self {
+                Part::Steel => t.steel(),
+                Part::Crimson => t.crimson(),
+                Part::Slim => t.slim(),
+                Part::Update => t.update(),
+                Part::Inset => t.inset(),
+            }
+        }
+    }
+
+    /// Paint a control face at rest (or muted for a disabled control). The
+    /// nine-slice carries the bevel; hover/press/focus ride the overlays.
+    pub fn paint_face(ui: &egui::Ui, part: Part, rect: Rect, disabled: bool) {
+        let tex = textures(ui.ctx());
+        let (px, cut) = part.geom();
+        let tint = if disabled {
+            Color32::from_rgb(150, 150, 150)
+        } else {
+            Color32::WHITE
+        };
+        paint_nine(ui.painter(), part.tex(&tex), px, cut, rect, tint);
+    }
+
+    /// The interaction feedback on top of a face: the 2 pt pale-gold focus
+    /// ring, the hover rim, the pressed darkening (a border inset, so the
+    /// label stays legible - the guide's "darken the center" reads as the
+    /// iron bevel collapsing inward).
+    pub fn paint_state(ui: &egui::Ui, rect: Rect, st: State) {
+        let p = ui.painter();
+        if st.focused {
+            paint_focus_ring(p, rect.expand(1.0), 2.0);
+        }
+        if st.hovered {
+            paint_hover_rim(p, rect);
+        }
+        if st.pressed {
+            p.rect_stroke(
+                rect.shrink(2.0),
+                2.0,
+                Stroke::new(2.0, Color32::from_black_alpha(120)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    /// A control that is present but not enabled is painted muted and its
+    /// label dimmed, yet keeps a legible face (the guide's disabled rule).
+    pub fn disabled_ink(ink: Color32) -> Color32 {
+        let [r, g, b, _] = ink.to_array();
+        Color32::from_rgb(
+            (r as u16 * 150 / 255) as u8,
+            (g as u16 * 150 / 255) as u8,
+            (b as u16 * 150 / 255) as u8,
+        )
+    }
+
+    /// A nine-sliced button in the running layout: the face + the real egui
+    /// button (frame off) share the same rect, so the glyph centers exactly
+    /// over the art. The returned Response is the real button's.
+    #[allow(clippy::too_many_arguments)] // a cohesive control painter (part, ink, box, mark)
+    pub fn button(
+        ui: &mut egui::Ui,
+        part: Part,
+        label: &str,
+        font: &FontId,
+        ink: Color32,
+        min_h: f32,
+        pad_x: f32,
+        enabled: bool,
+        mark: Option<&str>,
+    ) -> egui::Response {
+        let text_w = ui
+            .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), ink))
+            .size()
+            .x;
+        let icon = mark.map(|_| min_h * 0.46 + 6.0);
+        let size = egui::vec2(text_w + 2.0 * pad_x + icon.unwrap_or(0.0), min_h);
+        let mut rect = ui.available_rect_before_wrap();
+        rect.max = rect.min + size;
+        // face first (behind the glyph); a disabled control mutes the face
+        paint_face(ui, part, rect, !enabled);
+        if let Some(m) = mark {
+            let tex = textures(ui.ctx());
+            let isz = min_h * 0.46;
+            // the glyph centers in the whole rect; sit the icon just left of
+            // it (a small gap) so icon + label read as one centered group
+            let text_left = rect.center().x - text_w / 2.0;
+            let slot = Rect::from_min_size(
+                Pos2::new(text_left - isz - 6.0, rect.center().y - isz / 2.0),
+                egui::vec2(isz, isz),
+            );
+            tex.paint_mark(ui.painter(), slot, m, ink);
+        }
+        // the real button: its `min_size` is exactly `size`, so the plain
+        // sequential add allocates the same rect `rect` the face was painted
+        // on (the cursor is at `rect.min`); the frame is off - the art is the
+        // face; the glyph centers over it. add_enabled keeps the disabled
+        // semantics (inert click + the muted response), keyboard + a11y intact.
+        let btn = egui::Button::new(
+            egui::RichText::new(label)
+                .font(font.clone())
+                .color(if enabled { ink } else { disabled_ink(ink) }),
+        )
+        .frame(false)
+        .min_size(size);
+        let resp = ui.add_enabled(enabled, btn);
+        // state overlays ride the response (border only; the glyph stays)
+        let st = State::of(&resp, enabled);
+        paint_state(ui, rect, st);
+        resp
+    }
+
+    /// A recessed field well behind a real egui `TextEdit` (native caret,
+    /// selection and editing preserved; the well is the art).
+    pub fn field(ui: &mut egui::Ui, rect: Rect) {
+        paint_face(ui, Part::Inset, rect, false);
+    }
+
+    /// The mockup's filter-well ornaments: the brass magnifier inside the
+    /// left edge and the `Ctrl+F` accelerator chip inside the right edge. Pure
+    /// decoration on the well; the caller keeps the native field (its text
+    /// margin simply reserves the magnifier's column).
+    pub fn field_ornaments(ui: &egui::Ui, rect: Rect, shortcut: &str) {
+        let tex = textures(ui.ctx());
+        let mag = (rect.height() * 0.42).min(16.0);
+        let slot = Rect::from_center_size(
+            Pos2::new(rect.min.x + 8.0 + mag / 2.0, rect.center().y),
+            egui::vec2(mag, mag),
+        );
+        tex.paint_mark(ui.painter(), slot, "glass", ink::PROVIDER);
+        if !shortcut.is_empty() {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let g = ui
+                .fonts_mut(|f| f.layout_no_wrap(shortcut.to_string(), font.clone(), ink::PROVIDER));
+            let x = rect.max.x - g.size().x - 12.0;
+            ui.painter().galley(
+                egui::pos2(x, rect.center().y - g.size().y / 2.0),
+                g,
+                ink::PROVIDER,
+            );
+        }
+    }
+
+    /// The neutral row verb: a nine-sliced `slim`/`update` face behind the
+    /// SAME frameless button egui's `small_button` would have allocated. The
+    /// box is measured off the very galley the widget paints, using the
+    /// widget's own `Button` text style (the classic `small_button` label
+    /// face) - so the cursor advances EXACTLY as the classic path: the
+    /// Actions-column math and `remove_fits_inline` stay bit-identical, and
+    /// only the face + ink change. `small` zeroes the top/bottom margin, so
+    /// the box is the text advance + two horizontal button paddings.
+    pub fn row_verb(
+        ui: &mut egui::Ui,
+        part: Part,
+        label: &str,
+        ink: Color32,
+        enabled: bool,
+    ) -> egui::Response {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let pad_x = ui.spacing().button_padding.x;
+        // the three-dot "more" verb: the skin faces carry no U+22EF glyph, so
+        // paint the dots as three marks. The BOX stays the single-glyph width
+        // the classic `⋯` allocates, so the Actions-column overflow budget and
+        // the fold decision are unchanged. The a11y name rides the Response.
+        let dots = label.chars().all(|c| "\u{22ef}\u{22ee}".contains(c));
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), ink));
+        let size = egui::vec2(galley.size().x + 2.0 * pad_x, galley.size().y);
+        let mut rect = ui.available_rect_before_wrap();
+        rect.max = rect.min + size;
+        paint_face(ui, part, rect, !enabled);
+        if dots {
+            let p = ui.painter();
+            let ink = if enabled { ink } else { disabled_ink(ink) };
+            let r = (size.y * 0.085).max(1.5);
+            let step = (size.x - 2.0 * pad_x).max(6.0) / 3.0;
+            let x0 = rect.center().x - step;
+            for k in 0..3 {
+                p.circle(
+                    Pos2::new(x0 + k as f32 * step, rect.center().y),
+                    r,
+                    ink,
+                    egui::Stroke::NONE,
+                );
+            }
+        }
+        let shown = if dots { "" } else { label };
+        let btn = egui::Button::new(egui::RichText::new(shown).font(font).color(if enabled {
+            ink
+        } else {
+            disabled_ink(ink)
+        }))
+        .frame(false)
+        .small()
+        .min_size(size);
+        let resp = ui.add_enabled(enabled, btn);
+        let st = State::of(&resp, enabled);
+        paint_state(ui, rect, st);
+        resp
+    }
+
+    /// A `panel.png` nine-slice behind an egui panel/dialog body.
+    pub fn panel(ui: &egui::Ui, rect: Rect) {
+        let tex = textures(ui.ctx());
+        paint_nine(
+            ui.painter(),
+            tex.panel(),
+            super::px::PANEL,
+            super::cuts::PANEL,
+            rect,
+            Color32::WHITE,
+        );
+    }
+
+    /// The bronze `table-head` painted across a header band, dividers and the
+    /// live labels riding above it (the labels are painted by the header
+    /// cells on the same insertion-ordered layer, i.e. over this).
+    pub fn table_head(ui: &egui::Ui, rect: Rect) {
+        let tex = textures(ui.ctx());
+        paint_nine(
+            ui.painter(),
+            tex.table_head(),
+            super::px::TABLE_HEAD,
+            super::cuts::STEEL,
+            rect,
+            Color32::WHITE,
+        );
+    }
+
+    /// The full Addons table head: the bronze `table-head` across the header
+    /// band, the mockup's gold top rule + darker foot rule, and the short
+    /// brass divider ticks at the column boundaries. Pure decoration painted
+    /// on the panel's own layer BEFORE the header cells, so the live labels,
+    /// carets and sort underline ride on top of it.
+    pub fn table_head_band(ui: &egui::Ui, band: Rect, boundaries: &[f32], scale: f32) {
+        table_head(ui, band);
+        let p = ui.painter();
+        // gold pinstripe across the top, dark seam at the foot
+        p.line_segment(
+            [
+                Pos2::new(band.min.x, band.min.y + 0.5),
+                Pos2::new(band.max.x, band.min.y + 0.5),
+            ],
+            Stroke::new(1.0, ink::GOLD.linear_multiply(0.7)),
+        );
+        p.line_segment(
+            [
+                Pos2::new(band.min.x, band.max.y - 0.5),
+                Pos2::new(band.max.x, band.max.y - 0.5),
+            ],
+            Stroke::new(1.0, egui::Color32::from_black_alpha(150)),
+        );
+        // the column dividers: short brass ticks, clear of the labels
+        let tick_h = (band.height() * 0.42).min(row_height_at(18.0, scale));
+        let cy = band.center().y;
+        for &x in boundaries {
+            if x <= band.min.x + 1.0 || x >= band.max.x - 1.0 {
+                continue;
+            }
+            p.line_segment(
+                [
+                    Pos2::new(x, cy - tick_h / 2.0),
+                    Pos2::new(x, cy + tick_h / 2.0),
+                ],
+                Stroke::new(1.0, egui::Color32::from_rgb(0x6a, 0x5a, 0x38)),
+            );
+        }
+    }
+
+    /// The row band behind a striped Addons row: the guide's alternating
+    /// `#121517` (odd) / `#1E2123` (even) fills, drawn where egui_extras
+    /// would stripe - so the skin owns the row ground under the cells.
+    pub fn row_band(ui: &egui::Ui, rect: Rect, odd: bool) {
+        ui.painter()
+            .rect_filled(rect, 0.0, if odd { ink::ROW_ODD } else { ink::ROW_EVEN });
+    }
+
+    /// The solid table field the skin paints behind the whole list: the
+    /// guide's `#1E2123` even-row colour, so the leather backdrop never shows
+    /// through the rows (egui_extras then stripes the odd rows in `ROW_ODD`).
+    pub fn paint_table_ground(ui: &egui::Ui, rect: Rect) {
+        ui.painter().rect_filled(rect, 0.0, ink::ROW_EVEN);
+    }
+
+    fn row_height_at(base: f32, scale: f32) -> f32 {
+        if scale > 1.0 {
+            base * scale
+        } else {
+            base
+        }
+    }
+
+    /// The selected-row band: the guide's `#504022 -> #302916` horizontal
+    /// gradient, painted across a row rect (under the cells' own text).
+    pub fn selection_band(ui: &egui::Ui, rect: Rect) {
+        let p = ui.painter();
+        let n = 24u32;
+        let w = rect.width() / n as f32;
+        for i in 0..n {
+            let t = i as f32 / (n as f32 - 1.0);
+            let c = Color32::from_rgb(
+                lerp(ink::SEL_LEFT.r(), ink::SEL_RIGHT.r(), t),
+                lerp(ink::SEL_LEFT.g(), ink::SEL_RIGHT.g(), t),
+                lerp(ink::SEL_LEFT.b(), ink::SEL_RIGHT.b(), t),
+            );
+            let x0 = rect.min.x + i as f32 * w;
+            p.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(x0, rect.min.y),
+                    Pos2::new(x0 + w + 0.5, rect.max.y),
+                ),
+                0.0,
+                c,
+            );
+        }
+    }
+
+    /// The `box`/`checked`/`some` checkbox square at the given box rect.
+    pub fn checkbox(ui: &egui::Ui, rect: Rect, state: super::CheckState) {
+        let tex = textures(ui.ctx());
+        tex.paint_check_state(ui.painter(), rect, state);
+    }
+
+    fn lerp(a: u8, b: u8, t: f32) -> u8 {
+        (a as f32 + (b as f32 - a as f32) * t).round() as u8
+    }
 }
