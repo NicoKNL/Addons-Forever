@@ -709,6 +709,8 @@ pub mod geom {
     pub const TITLE_Y_FRAC: f32 = 0.0845;
     /// the tab strip's top at 12.1% of the client height (01: 126/1040, 08: 67/540)
     pub const TAB_TOP_FRAC: f32 = 0.121;
+    /// the footer rule at 91.3% of the client height (01: y 950/1040)
+    pub const FOOT_RULE_FRAC: f32 = 0.0865;
     pub const TAB_H: f32 = 48.0;
     pub const TAB_H_COMPACT: f32 = 33.0;
     pub const TAB_ICON: f32 = 34.0;
@@ -721,6 +723,55 @@ pub mod geom {
     pub const SELECTOR_W: f32 = 238.0;
     pub const SELECTOR_H: f32 = 44.0;
     pub const SELECTOR_H_COMPACT: f32 = 34.0;
+    /// the framed category-icon slot (01: icon 42, between checkbox and
+    /// name, comfortable density only); the lane is the slot + the gaps
+    pub const ROW_ICON: f32 = 42.0;
+    pub const ROW_ICON_LANE: f32 = 54.0;
+    /// the footer's small framed state icon (01: the app key, y 975 band)
+    pub const FOOT_ICON: f32 = 26.0;
+    /// the removal dialog medallion (07: the skull overlapping the top edge)
+    pub const MEDALLION: f32 = 56.0;
+}
+
+/// Nine-slice the dialog art WITHOUT the center cell (the border only): the
+/// corner caps + the four stretched edges, so a host Frame's own fill is the
+/// field and foreground content never sits under a painted patch.
+fn paint_nine_border(ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
+    let tex = textures(ctx);
+    let id = tex.dialog().id();
+    let (iw, ih) = (px::DIALOG[0] as f32, px::DIALOG[1] as f32);
+    let (cx, cy) = cuts::DIALOG;
+    let cap_x = (cx / 2.0).min(rect.width() / 2.0);
+    let cap_y = (cy / 2.0).min(rect.height() / 2.0);
+    let xs = [
+        rect.min.x,
+        rect.min.x + cap_x,
+        rect.max.x - cap_x,
+        rect.max.x,
+    ];
+    let ys = [
+        rect.min.y,
+        rect.min.y + cap_y,
+        rect.max.y - cap_y,
+        rect.max.y,
+    ];
+    let us = [0.0, cx / iw, 1.0 - cx / iw, 1.0];
+    let vs = [0.0, cy / ih, 1.0 - cy / ih, 1.0];
+    for i in 0..3 {
+        for j in 0..3 {
+            if i == 1 && j == 1 {
+                continue; // the field is the host Frame's fill, not art
+            }
+            let (x0, x1) = (xs[i].min(xs[i + 1]), xs[i + 1]);
+            let (y0, y1) = (ys[j].min(ys[j + 1]), ys[j + 1]);
+            if x1 - x0 <= 0.0 || y1 - y0 <= 0.0 {
+                continue;
+            }
+            let r = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+            let uv = Rect::from_min_max(Pos2::new(us[i], vs[j]), Pos2::new(us[i + 1], vs[j + 1]));
+            painter.image(id, r, uv, Color32::WHITE);
+        }
+    }
 }
 
 /// A control's skin state, resolved from an egui Response + enabled flag.
@@ -783,6 +834,14 @@ pub fn paint_hover_rim(painter: &egui::Painter, rect: Rect) {
 /// The window-size class driving the compact geometry switches.
 pub fn compact(width_pt: f32) -> bool {
     width_pt < 1100.0
+}
+
+/// The skin's content inset (the guide: at 1440 the content spans x 50 to
+/// 1390; at 820 x 28). The rails are a fixed art footprint, so the inset
+/// tracks the window width between the two landmarks and holds at the ends.
+pub fn content_margin(width_pt: f32) -> f32 {
+    let m = geom::CONTENT_MARGIN * width_pt / 1440.0;
+    m.clamp(geom::CONTENT_MARGIN_COMPACT, geom::CONTENT_MARGIN)
 }
 
 /// The reusable control painters (phase 2). Every helper paints the supplied
@@ -1145,6 +1204,163 @@ pub mod ctl {
     pub fn checkbox(ui: &egui::Ui, rect: Rect, state: super::CheckState) {
         let tex = textures(ui.ctx());
         tex.paint_check_state(ui.painter(), rect, state);
+    }
+
+    /// The illustrated inventory slot: the framed icon square the mockups
+    /// carry (01: icon 42). Dark inset ground, the atlas art inside, the
+    /// guide's painted-icon recipe as strokes: black keyline, brass bevel,
+    /// a 1 pt internal shadow along the top edge.
+    pub fn slot_frame(ui: &egui::Ui, rect: Rect, icon: &str) {
+        let p = ui.painter();
+        let tex = textures(ui.ctx());
+        p.rect_filled(rect, 3.0, Color32::from_rgb(0x0C, 0x0E, 0x11));
+        let inner = rect.shrink(3.0);
+        tex.paint_icon(p, inner, icon, Color32::WHITE);
+        // the internal shadow (1 pt, the top + left inner edges)
+        p.line_segment(
+            [
+                Pos2::new(inner.min.x + 1.0, inner.min.y + 0.5),
+                Pos2::new(inner.max.x, inner.min.y + 0.5),
+            ],
+            Stroke::new(1.0, Color32::from_black_alpha(150)),
+        );
+        p.line_segment(
+            [
+                Pos2::new(inner.min.x + 0.5, inner.min.y + 1.0),
+                Pos2::new(inner.min.x + 0.5, inner.max.y),
+            ],
+            Stroke::new(1.0, Color32::from_black_alpha(110)),
+        );
+        // black keyline + the brass bevel just inside it (the guide's recipe)
+        p.rect_stroke(
+            rect.shrink(0.5),
+            3.0,
+            Stroke::new(1.0, Color32::BLACK),
+            egui::StrokeKind::Inside,
+        );
+        p.rect_stroke(
+            rect.shrink(1.5),
+            2.5,
+            Stroke::new(1.5, Color32::from_rgb(0x9A, 0x7E, 0x4E)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    /// A gold state-word diamond bullet (the mockup's footer separators).
+    pub fn diamond(p: &egui::Painter, c: Pos2, r: f32, tint: Color32) {
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(c.x, c.y - r),
+                Pos2::new(c.x + r * 0.72, c.y),
+                Pos2::new(c.x, c.y + r),
+                Pos2::new(c.x - r * 0.72, c.y),
+            ],
+            tint,
+            Stroke::NONE,
+        ));
+    }
+
+    /// The `flourish.png` ornament, pointing OUTWARD; `left` mirrors it for
+    /// the left side of a band (the guide's mirroring rule).
+    pub fn flourish(ui: &egui::Ui, rect: Rect, left: bool) {
+        if rect.area() <= 0.0 {
+            return;
+        }
+        let tex = textures(ui.ctx());
+        let uv = if left {
+            Rect::from_min_max(Pos2::new(1.0, 0.0), Pos2::new(0.0, 1.0))
+        } else {
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
+        };
+        let h = rect.height().min(16.0);
+        let r = Rect::from_center_size(rect.center(), egui::vec2(rect.width(), h));
+        ui.painter()
+            .image(tex.flourish().id(), r, uv, Color32::WHITE);
+    }
+
+    /// The dialog's ornate border: the `dialog.png` nine-slice drawn WITHOUT
+    /// its center patch (the modal's own opaque Frame is the field, so the
+    /// real labels/buttons paint crisply over it, never under art), plus the
+    /// mockup's inner gold pinstripe and the four corner gems (07).
+    pub fn dialog_face(ctx: &egui::Context, p: &egui::Painter, rect: Rect) {
+        super::paint_nine_border(ctx, p, rect);
+        p.rect_stroke(
+            rect.shrink(10.5),
+            0.0,
+            Stroke::new(1.0, ink::GOLD.linear_multiply(0.55)),
+            egui::StrokeKind::Inside,
+        );
+        // the four corner gems: tiny brass-rimmed sapphires on the frame line
+        let gems = [
+            rect.min,
+            Pos2::new(rect.max.x, rect.min.y),
+            rect.max,
+            Pos2::new(rect.min.x, rect.max.y),
+        ];
+        for g in gems {
+            p.circle(
+                g,
+                4.0,
+                Color32::from_rgb(0x1B, 0x3A, 0x66),
+                Stroke::new(1.0, ink::GOLD),
+            );
+            p.circle(
+                Pos2::new(g.x - 1.0, g.y - 1.0),
+                1.2,
+                Color32::from_rgb(0x6E, 0x9B, 0xD8),
+                Stroke::NONE,
+            );
+        }
+    }
+
+    /// The skull medallion that overlaps the dialog's top edge (07): a
+    /// brass ring around the atlas skull on a dark disc.
+    pub fn medallion(ctx: &egui::Context, p: &egui::Painter, center: Pos2, r: f32) {
+        let tex = textures(ctx);
+        p.circle(center, r + 2.5, Color32::BLACK, Stroke::NONE);
+        p.circle(center, r, Color32::from_rgb(0x15, 0x0E, 0x08), Stroke::NONE);
+        p.circle(
+            center,
+            r,
+            Color32::TRANSPARENT,
+            Stroke::new(2.0, Color32::from_rgb(0xB4, 0x8A, 0x3F)),
+        );
+        let art = r * 1.34;
+        tex.paint_icon(
+            p,
+            Rect::from_center_size(center, egui::vec2(art, art)),
+            "skull",
+            Color32::WHITE,
+        );
+        p.circle(
+            center,
+            r,
+            Color32::TRANSPARENT,
+            Stroke::new(1.0, Color32::from_black_alpha(200)),
+        );
+        // the gold rule the mockup draws across the top, beaded at the medallion
+        p.line_segment(
+            [
+                Pos2::new(center.x - r * 3.2, center.y),
+                Pos2::new(center.x - r - 8.0, center.y),
+            ],
+            Stroke::new(1.0, ink::GOLD.linear_multiply(0.75)),
+        );
+        p.line_segment(
+            [
+                Pos2::new(center.x + r + 8.0, center.y),
+                Pos2::new(center.x + r * 3.2, center.y),
+            ],
+            Stroke::new(1.0, ink::GOLD.linear_multiply(0.75)),
+        );
+        for s in [-1.0f32, 1.0] {
+            diamond(
+                p,
+                Pos2::new(center.x + s * (r + 14.0), center.y),
+                2.5,
+                ink::GOLD,
+            );
+        }
     }
 
     fn lerp(a: u8, b: u8, t: f32) -> u8 {

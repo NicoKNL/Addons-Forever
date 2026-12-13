@@ -547,6 +547,48 @@ pub fn footer_freshness(
     }
 }
 
+/// ARC-124: the mockup footer's gold diamond bullet (the separator between
+/// the live state words). Painted decoration that advances the cursor.
+fn footer_bullet(ui: &mut egui::Ui, scale: f32) {
+    let r = crate::tabs::row_height_at(3.5, scale).max(2.5);
+    let h = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(ui.text_style_height(&egui::TextStyle::Body));
+    let avail = ui.available_rect_before_wrap();
+    let rect = egui::Rect::from_min_size(avail.min, egui::vec2(2.0 * r + 8.0, h));
+    crate::skin::ctl::diamond(ui.painter(), rect.center(), r, crate::skin::ink::GOLD);
+    ui.advance_cursor_after_rect(rect);
+}
+
+/// ARC-124: one painted footer mark. `framed` draws the illustrated
+/// inventory-slot square (the app key); otherwise the marks glyph tinted to
+/// its semantic ink (the green update arrow, the brass clock). The words
+/// beside the mark stay the real, accessible labels.
+fn footer_slot_icon(ui: &mut egui::Ui, icon: &str, size: f32, scale: f32, framed: bool) {
+    let s = crate::tabs::row_height_at(size, scale);
+    let h = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(ui.text_style_height(&egui::TextStyle::Body));
+    let avail = ui.available_rect_before_wrap();
+    let rect = egui::Rect::from_min_size(avail.min, egui::vec2(s, s))
+        .translate(egui::vec2(0.0, (h - s).max(0.0) * 0.5));
+    if framed {
+        crate::skin::ctl::slot_frame(ui, rect, icon);
+    } else {
+        let tex = crate::skin::textures(ui.ctx());
+        let tint = match icon {
+            "up" => crate::skin::ink::UPDATE,
+            _ => crate::skin::ink::PROVIDER,
+        };
+        tex.paint_mark(ui.painter(), rect, icon, tint);
+    }
+    ui.advance_cursor_after_rect(rect);
+}
+
 /// AF-UI2-C2 (AFUI-6): the accessible name of the status-bar progress meter
 /// (the WCAG 1.1.1 text alternative for a bar that ships as glyph-only).
 pub fn job_progress_a11y_label(frac: f32) -> String {
@@ -1226,6 +1268,10 @@ pub struct AppGui {
     /// `paint_vanilla_backdrop`: Dark + the frame up). The skinned widgets
     /// (phases 2+) gate on this; Light keeps the classic controls untouched.
     pub skin_on: bool,
+    /// ARC-124: the skin's content inset this frame (the guide: content
+    /// spans x 50-1390 at 1440; 08: 28 of 820). Set by the backdrop with
+    /// the frame's width; the shell frames and the footer rule read it.
+    pub content_margin: f32,
     /// value of [ui] scale currently applied via egui zoom_factor
     pub applied_scale: f32,
     /// value of [ui] theme currently applied via egui's theme preference
@@ -1366,6 +1412,7 @@ impl AppGui {
             filter_focus_request: false,
             busy: Default::default(),
             skin_on: false,
+            content_margin: 0.0,
             applied_scale: -1.0,
             applied_theme: None,
             scanning: false,
@@ -1497,6 +1544,7 @@ impl AppGui {
             filter_focus_request: false,
             busy: Default::default(),
             skin_on: false,
+            content_margin: 0.0,
             applied_scale: -1.0,
             applied_theme: None,
             scanning: false,
@@ -2495,33 +2543,133 @@ impl AppGui {
                     ui.colored_label(tabs::tone(ui, tabs::Tone::Warn), "[offline]");
                 }
                 let flavor_txt = self.cfg.app.flavor.label().to_string();
-                egui::ComboBox::from_id_salt("flavor")
-                    .selected_text(flavor_txt)
-                    .show_ui(ui, |ui| {
-                        for f in Flavor::ALL {
-                            if ui
-                                .selectable_label(self.cfg.app.flavor == *f, f.label())
-                                .clicked()
-                                && self.cfg.app.flavor != *f
-                            {
-                                let mut c = (*self.cfg).clone();
-                                c.app.flavor = *f;
-                                self.cfg = Arc::new(c);
-                                // the worker persists, restores that flavor's
-                                // list from cache and rescans
-                                self.clear_updates(); // AF-P3-c spec 5: both
-                                self.busy.clear();
-                                self.rows.clear(); // AF-UX3b: new flavor = new rows
-                                self.job = None;
-                                self.send(Cmd::SetFlavor(*f));
-                            }
-                        }
-                    });
+                let skin = self.skin_on;
+                if skin {
+                    // ARC-124: the mockup's edition selector - the steel
+                    // selector face, the painted globe and a separately drawn
+                    // brass arrow, behind the SAME ComboBox (same id, same
+                    // popup, same keyboard semantics; only the chrome moves).
+                    let font = egui::TextStyle::Button.resolve(ui.style());
+                    let text_w = ui
+                        .fonts_mut(|f| {
+                            f.layout_no_wrap(
+                                flavor_txt.clone(),
+                                font.clone(),
+                                crate::skin::ink::IVORY,
+                            )
+                        })
+                        .size()
+                        .x;
+                    let globe = tabs::row_height_at(18.0, self.cfg.ui.scale);
+                    let pad = ui.spacing().button_padding.x;
+                    let arrow_w = ui.spacing().icon_width + 6.0;
+                    // the guide's 238-point selector at 1440 (never below the
+                    // label + icon + arrow the widget itself needs)
+                    let need = 2.0 * pad + globe + 10.0 + text_w + 12.0 + arrow_w + 6.0;
+                    let w = need
+                        .max(crate::skin::geom::SELECTOR_W * (self.cfg.ui.scale * 0.6).min(1.0));
+                    let mut rect = ui.available_rect_before_wrap();
+                    rect.min.x = (rect.max.x - w).max(rect.min.x);
+                    rect.max = rect.min + egui::vec2(w, ch);
+                    crate::skin::ctl::paint_face(ui, crate::skin::ctl::Part::Steel, rect, false);
+                    let tex = crate::skin::textures(ui.ctx());
+                    // the ComboBox centers the selected label; the painted
+                    // globe sits just LEFT of that centered text (never under
+                    // the glyphs) on a small brass slot frame
+                    let gs = egui::Rect::from_center_size(
+                        egui::pos2(
+                            rect.center().x - text_w / 2.0 - 8.0 - globe / 2.0,
+                            rect.center().y,
+                        ),
+                        egui::vec2(globe, globe),
+                    );
+                    tex.paint_icon(ui.painter(), gs, "globe", egui::Color32::WHITE);
+                    // the selector's own dropdown arrow (the guide: arrows are
+                    // drawn separately), brass on the steel field
+                    let ax = rect.max.x - ui.spacing().button_padding.x - arrow_w * 0.5;
+                    let ay = rect.center().y;
+                    let tri = 5.0;
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![
+                            egui::pos2(ax - tri, ay - tri * 0.6),
+                            egui::pos2(ax + tri, ay - tri * 0.6),
+                            egui::pos2(ax, ay + tri * 0.7),
+                        ],
+                        crate::skin::ink::GOLD,
+                        egui::Stroke::NONE,
+                    ));
+                    // strip the widget's own chrome for this add (same
+                    // mutate -> add -> restore pattern as the filter well)
+                    let mut vs = egui::Visuals::clone(ui.visuals());
+                    for cls in [
+                        &mut vs.widgets.noninteractive,
+                        &mut vs.widgets.inactive,
+                        &mut vs.widgets.hovered,
+                        &mut vs.widgets.active,
+                    ] {
+                        cls.bg_fill = egui::Color32::TRANSPARENT;
+                        cls.weak_bg_fill = egui::Color32::TRANSPARENT;
+                        cls.bg_stroke = egui::Stroke::NONE;
+                    }
+                    vs.override_text_color = Some(crate::skin::ink::IVORY);
+                    let saved = std::mem::replace(ui.visuals_mut(), vs);
+                    let resp = egui::ComboBox::from_id_salt("flavor")
+                        .width(w)
+                        .icon(|ui, rect, _vis, _open| {
+                            // the brass arrow is painted above (the guide's
+                            // separately-drawn dropdown arrow)
+                            let _ = (ui, rect);
+                        })
+                        .selected_text(
+                            egui::RichText::new(flavor_txt.clone())
+                                .font(font)
+                                .color(crate::skin::ink::IVORY),
+                        )
+                        .show_ui(ui, |ui| {
+                            self.flavor_items(ui);
+                        });
+                    *ui.visuals_mut() = saved;
+                    if resp.response.has_focus() {
+                        crate::skin::paint_focus_ring(ui.painter(), rect, 2.0);
+                    }
+                    if resp.response.hovered() {
+                        crate::skin::paint_hover_rim(ui.painter(), rect);
+                    }
+                } else {
+                    egui::ComboBox::from_id_salt("flavor")
+                        .selected_text(flavor_txt)
+                        .show_ui(ui, |ui| {
+                            self.flavor_items(ui);
+                        });
+                }
             });
         });
 
         for c in cmds {
             self.send(c);
+        }
+    }
+
+    /// The flavor (edition) popup's items - one body for both the classic and
+    /// the skinned selector (same labels, same commands, no divergence).
+    fn flavor_items(&mut self, ui: &mut egui::Ui) {
+        for f in Flavor::ALL {
+            if ui
+                .selectable_label(self.cfg.app.flavor == *f, f.label())
+                .clicked()
+                && self.cfg.app.flavor != *f
+            {
+                let mut c = (*self.cfg).clone();
+                c.app.flavor = *f;
+                self.cfg = Arc::new(c);
+                // the worker persists, restores that flavor's
+                // list from cache and rescans
+                self.clear_updates(); // AF-P3-c spec 5: both
+                self.busy.clear();
+                self.rows.clear(); // AF-UX3b: new flavor = new rows
+                self.job = None;
+                self.send(Cmd::SetFlavor(*f));
+            }
         }
     }
 
@@ -2775,19 +2923,69 @@ impl AppGui {
             },
         );
         ui.horizontal(|ui| {
-            ui.label(footer_counts_text(addons_n, visible_n));
+            // ARC-124: the mockup's footer state words - the framed app key,
+            // the live count, the gold diamond bullets, the update arrow and
+            // the clock, all riding the SAME real label widgets (the classic
+            // path and the a11y text are untouched; only the inks, the marks
+            // and the separators change with the skin up).
+            let skin = self.skin_on;
+            if skin {
+                footer_slot_icon(ui, "key", crate::skin::geom::FOOT_ICON, self.cfg.ui.scale, true);
+            }
+            let count_lbl = footer_counts_text(addons_n, visible_n);
+            if skin {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(count_lbl.clone())
+                            .color(crate::skin::ink::IVORY)
+                            .strong(),
+                    )
+                    .selectable(false),
+                );
+            } else {
+                ui.label(count_lbl);
+            }
             // AF-UI2-C2 (AFUI-9): the render chain IS `footer_freshness` -
             // the never-checked state gets its own branch (the two states
             // that used to paint identically: NOTHING).
             match footer_freshness(upd_n, self.check_clean, last) {
                 FooterFreshness::Updates(n) => {
-                    ui.add(crate::tabs::art(ui.ctx(), crate::tabs::ART_BADGE_UPDATE, "bytes://badge-update.png", 16.0, 16.0));
-                    ui.strong(crate::design::plural(n, "update"));
+                    if skin {
+                        footer_bullet(ui, self.cfg.ui.scale);
+                        footer_slot_icon(
+                            ui,
+                            "up",
+                            13.0,
+                            self.cfg.ui.scale,
+                            false,
+                        );
+                    } else {
+                        ui.add(crate::tabs::art(ui.ctx(), crate::tabs::ART_BADGE_UPDATE, "bytes://badge-update.png", 16.0, 16.0));
+                    }
+                    let upd_lbl = crate::design::plural(n, "update");
+                    if skin {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(upd_lbl)
+                                    .color(crate::skin::ink::UPDATE)
+                                    .strong(),
+                            )
+                            .selectable(false),
+                        );
+                    } else {
+                        ui.strong(upd_lbl);
+                    }
                 }
                 FooterFreshness::NotChecked => {
+                    if skin {
+                        footer_bullet(ui, self.cfg.ui.scale);
+                    }
                     ui.weak("not checked yet");
                 }
                 FooterFreshness::UpToDate => {
+                    if skin {
+                        footer_bullet(ui, self.cfg.ui.scale);
+                    }
                     ui.weak("up to date");
                 }
                 FooterFreshness::CheckIncomplete => {
@@ -2827,7 +3025,11 @@ impl AppGui {
                 }
                 }
             }
-            ui.separator();
+            if skin {
+                footer_bullet(ui, self.cfg.ui.scale);
+            } else {
+                ui.separator();
+            }
             if let Some(j) = job {
                 // AF-UI2-C3 (AFUI-15): bounded job slot - at the narrow
                 // floor the unbounded addon name drops and the apply batch
@@ -2870,9 +3072,23 @@ impl AppGui {
                     }
                 }
             } else if self.cfg.network.offline {
+                if skin {
+                    footer_slot_icon(ui, "clock", 13.0, self.cfg.ui.scale, false);
+                }
                 ui.weak("offline mode, cached data only");
             } else if let Some(ts) = last {
-                ui.weak(format!("last check {}", fmt_ts(ts)));
+                if skin {
+                    footer_slot_icon(ui, "clock", 13.0, self.cfg.ui.scale, false);
+                    let t = format!("Last check {}", fmt_ts(ts));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(t).color(crate::skin::ink::PROVIDER),
+                        )
+                        .selectable(false),
+                    );
+                } else {
+                    ui.weak(format!("last check {}", fmt_ts(ts)));
+                }
             }
             if let Some((msg, at, tone)) = self.toast.clone() {
                 // AF-UI2-C1 (AFUI-3): the toast gained a tone channel -
@@ -2999,6 +3215,43 @@ impl AppGui {
                     self.apply_banner = None;
                 }
             }
+            }
+            // ARC-124: the mockup's footer right cluster - the flourish, the
+            // app wordmark and the version, right-aligned on the same footer
+            // baseline. Pure branding (the real count/freshness facts are all
+            // painted on the left); it appears only with the skin up, so the
+            // classic footer's layout budget is byte-identical.
+            if skin {
+                let scale = self.cfg.ui.scale;
+                let ver = format!("v{}", self.app_version);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(ver).color(crate::skin::ink::FOLDER).small(),
+                        )
+                        .selectable(false),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new("Addons Forever")
+                                .color(crate::skin::ink::GOLD)
+                                .strong(),
+                        )
+                        .selectable(false),
+                    );
+                    let crest = tabs::row_height_at(crate::skin::geom::FOOT_ICON, scale) * 0.85;
+                    // RTL: the globe sits at the right of the space left for
+                    // it (immediately left of the version + name labels above)
+                    let avail = ui.available_rect_before_wrap();
+                    let slot = egui::Rect::from_min_size(
+                        egui::pos2(avail.max.x - crest, avail.center().y - crest / 2.0),
+                        egui::vec2(crest, crest),
+                    );
+                    let tex = crate::skin::textures(ui.ctx());
+                    tex.paint_icon(ui.painter(), slot, "globe", egui::Color32::WHITE);
+                    ui.advance_cursor_after_rect(slot);
+                });
             }
         });
         // AF-UX3b spec 5: Done badges age out on this clock; failures never
@@ -3224,6 +3477,41 @@ impl AppGui {
         });
     }
 
+    /// ARC-124: the shell's three panel frames. Classic: the untouched
+    /// defaults. With the skin up: transparent fills (the backdrop is the
+    /// art), the guide's content inset on every horizontal edge, and the
+    /// title/footer bands as outer margins at the mockup fractions. Shared
+    /// by `ui` and the dev snapshot renderer so the capture mirrors the app.
+    pub(crate) fn shell_frames(
+        &self,
+        ui_style: &egui::Style,
+        skin: bool,
+        client_h: f32,
+    ) -> (egui::Frame, egui::Frame, egui::Frame) {
+        let classic = || {
+            (
+                egui::Frame::side_top_panel(ui_style),
+                egui::Frame::side_top_panel(ui_style),
+                egui::Frame::central_panel(ui_style),
+            )
+        };
+        if !skin {
+            return classic();
+        }
+        let (mut top, mut bottom, mut central) = classic();
+        let m = self.content_margin;
+        for f in [&mut top, &mut bottom, &mut central] {
+            f.fill = egui::Color32::TRANSPARENT;
+            f.inner_margin.left = m.max(0.0) as i8;
+            f.inner_margin.right = m.max(0.0) as i8;
+        }
+        let top_band = client_h * crate::skin::geom::TAB_TOP_FRAC
+            - tabs::row_height_at(2.0, self.cfg.ui.scale);
+        top.outer_margin.top = top_band.max(0.0) as i8;
+        bottom.outer_margin.bottom = (client_h * 0.027).max(0.0) as i8;
+        (top, bottom, central)
+    }
+
     /// ARC-124: the vanilla skin backdrop (Dark only; Light keeps the
     /// classic chrome). Painted on the root background layer BEFORE the
     /// panels, so the rails/gryphons/leather sit behind the real egui
@@ -3239,6 +3527,7 @@ impl AppGui {
         self.skin_on = true;
         crate::skin::set_active(ui.ctx(), true);
         let screen = ui.available_rect_before_wrap();
+        self.content_margin = crate::skin::content_margin(screen.width());
         let tex = crate::skin::textures(ui.ctx());
         let bg = ui.ctx().layer_painter(egui::LayerId::background());
         tex.paint_background(&bg, screen);
@@ -3260,6 +3549,17 @@ impl AppGui {
             wm,
             egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
             egui::Color32::WHITE,
+        );
+        // the footer rule: the thin brass line the mockups draw across the
+        // content span just above the footer text (the guide's y 950).
+        let fy = screen.min.y + screen.height() * (1.0 - crate::skin::geom::FOOT_RULE_FRAC);
+        let m = self.content_margin;
+        bg.line_segment(
+            [
+                egui::pos2(screen.min.x + m, fy),
+                egui::pos2(screen.max.x - m, fy),
+            ],
+            egui::Stroke::new(1.0, crate::skin::ink::GOLD.linear_multiply(0.5)),
         );
         true
     }
@@ -3571,29 +3871,141 @@ impl AppGui {
             // `Remove {n} addons?` (the count lives in the title - the verb
             // is just `Remove`); the X is Cancel (dismissal-only, AF-UX3a).
             let dark = ctx.global_style().visuals.dark_mode;
+            let skin = crate::skin::active(ctx);
+            // 07: the removal dialog rides the mockup's 66 % black scrim
+            // (the guide); Light/classic keeps the measured lane scrim.
+            let scrim = if skin {
+                egui::Color32::from_black_alpha(168)
+            } else {
+                crate::design::color::scrim(dark)
+            };
+            // The classic popup frame (or the skin's: the `dialog.png` art
+            // paints behind the SAME centered Modal content, so the panel's
+            // own fill/stroke go transparent and the art's border owns the
+            // outer margin - the medallion then overlaps its top edge).
+            let modal_frame = {
+                let mut f = egui::Frame::popup(&ctx.global_style());
+                if skin {
+                    // opaque leather body: the Frame's own fill is painted at
+                    // the frame's reserved background slot (behind the modal
+                    // content), so the real title/list/verbs ride on top.
+                    f.fill = egui::Color32::from_rgb(0x15, 0x10, 0x0b);
+                    f.stroke = egui::Stroke::NONE;
+                    f.inner_margin = egui::Margin::symmetric(26, 22);
+                    f.outer_margin = egui::Margin {
+                        top: 20,
+                        ..Default::default()
+                    };
+                }
+                f
+            };
             let resp = egui::Modal::new(egui::Id::unique("remove-confirm"))
-                .backdrop_color(crate::design::color::scrim(dark))
+                .backdrop_color(scrim)
+                .frame(modal_frame)
                 .show(ctx, |ui| {
-                    if tabs::modal_title_row(ui, &title) {
+                    if skin {
+                        // The dialog face paints on the modal's BACKGROUND
+                        // order (under the real widget labels/buttons): an
+                        // opaque leather body + the `dialog.png` nine-slice
+                        // border + the gold pinstripe and corner gems, with
+                        // the skull medallion overlapping the top edge (07).
+                        let face = ui.max_rect().expand(26.0);
+                        let lp = ui.ctx().layer_painter(ui.layer_id());
+                        lp.rect_filled(face, 4.0, egui::Color32::from_rgb(0x14, 0x0f, 0x0a));
+                        crate::skin::ctl::dialog_face(ui.ctx(), &lp, face);
+                        crate::skin::ctl::medallion(
+                            ui.ctx(),
+                            ui.painter(),
+                            egui::pos2(face.center().x, face.min.y + 4.0),
+                            tabs::row_height_at(crate::skin::geom::MEDALLION, self.cfg.ui.scale)
+                                / 2.0,
+                        );
+                        // headroom for the overlapping medallion + the title
+                        let head = tabs::row_height_at(
+                            crate::skin::geom::MEDALLION * 0.85,
+                            self.cfg.ui.scale,
+                        );
+                        ui.add_space(head);
+                        // the title rides the mockup's heading gold, centered
+                        ui.vertical_centered(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(title.clone())
+                                        .font(crate::skin::font::group_heading())
+                                        .color(crate::skin::ink::GOLD),
+                                )
+                                .selectable(false),
+                            );
+                        });
+                        // the guide's skull rule under the title
+                        let tr = ui.min_rect();
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(tr.min.x + 10.0, tr.max.y + 6.0),
+                                egui::pos2(tr.max.x - 10.0, tr.max.y + 6.0),
+                            ],
+                            egui::Stroke::new(1.0, crate::skin::ink::GOLD.linear_multiply(0.4)),
+                        );
+                        ui.add_space(10.0);
+                    } else if tabs::modal_title_row(ui, &title) {
                         dismissed = true; // Cancel's rule: no side effect
                     }
                     if dlg.targets.len() == 1 {
-                        ui.label(format!(
+                        let txt = format!(
                             "Delete the folders of “{}” from the AddOns directory?",
                             dlg.targets[0].1
-                        ));
+                        );
+                        if skin {
+                            let r = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(txt)
+                                        .color(crate::skin::ink::IVORY)
+                                        .size(crate::skin::font::VALUE_PT * self.cfg.ui.scale),
+                                )
+                                .selectable(false),
+                            );
+                            r.on_hover_text(dlg.targets[0].1.clone());
+                        } else {
+                            ui.label(txt);
+                        }
                     } else {
-                        ui.label("Delete the folders of these addons from the AddOns directory?");
+                        let lead = "Delete the folders of these addons from the AddOns directory?";
+                        if skin {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(lead)
+                                        .color(crate::skin::ink::IVORY)
+                                        .size(crate::skin::font::VALUE_PT * self.cfg.ui.scale),
+                                )
+                                .selectable(false),
+                            );
+                        } else {
+                            ui.label(lead);
+                        }
                         egui::ScrollArea::vertical()
                             .max_height(crate::design::window::REMOVE_LIST_MAX_H)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 for (_, name) in &dlg.targets {
-                                    ui.label(egui::RichText::new(name).strong());
+                                    if skin {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(name)
+                                                    .font(crate::skin::font::modal_path())
+                                                    .color(crate::skin::ink::VALUE),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    } else {
+                                        ui.label(egui::RichText::new(name).strong());
+                                    }
                                 }
                             });
                     }
-                    ui.separator();
+                    if !skin {
+                        ui.separator();
+                    }
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         // MOUSE-ONLY BY DESIGN (spec 2): the destructive
                         // confirm is never bound to a key - Enter/Space on a
@@ -3605,37 +4017,99 @@ impl AppGui {
                         // no longer paints identically to Cancel. The label is
                         // just `Remove`; the count is the title's (`Remove 2
                         // addons?`). Mouse-only confirm rule unchanged.
-                        let confirm = ui.add(tabs::danger_button(
-                            "Remove",
-                            crate::design::control::PRIMARY_MIN_H,
-                            dark,
-                        ));
-                        tabs::set_a11y_label(
-                            &confirm,
-                            egui::Role::Button,
-                            true,
-                            format!("Remove {} addons (asks first)", dlg.targets.len()),
-                        );
-                        // mouse click fires; keyboard activation fires only if
-                        // the table binds the key (it returns "ignore" for
-                        // the confirm: MOUSE-ONLY BY DESIGN)
-                        let confirm_enter =
-                            dialog_key_outcome(ModalDialog::Remove, "confirm", DialogKey::Enter);
-                        if confirm.clicked_by(egui::PointerButton::Primary)
-                            || key_activation_fires(&confirm, confirm_enter)
-                        {
-                            for key in confirm_remove_dialog(&mut self.remove_dialog) {
-                                cmds.push(Cmd::Uninstall(key));
+                        if skin {
+                            // the mockup's centered verb pair: Cancel (steel,
+                            // owns the focus ring) + Remove (crimson). The
+                            // destructive verb stays MOUSE-ONLY (the confirm
+                            // rule and the key table below are unchanged).
+                            ui.horizontal_centered(|ui| {
+                                ui.add_space(12.0);
+                                let cancel = crate::skin::ctl::button(
+                                    ui,
+                                    crate::skin::ctl::Part::Steel,
+                                    "Cancel",
+                                    &crate::skin::font::action(),
+                                    crate::skin::ink::GOLD,
+                                    crate::design::control::PRIMARY_MIN_H,
+                                    18.0,
+                                    true,
+                                    None,
+                                );
+                                ui.add_space(18.0);
+                                let confirm = crate::skin::ctl::button(
+                                    ui,
+                                    crate::skin::ctl::Part::Crimson,
+                                    "Remove",
+                                    &crate::skin::font::action(),
+                                    crate::skin::ink::IVORY,
+                                    crate::design::control::PRIMARY_MIN_H,
+                                    18.0,
+                                    true,
+                                    Some("trash"),
+                                );
+                                tabs::set_a11y_label(
+                                    &confirm,
+                                    egui::Role::Button,
+                                    true,
+                                    format!("Remove {} addons (asks first)", dlg.targets.len()),
+                                );
+                                let confirm_enter = dialog_key_outcome(
+                                    ModalDialog::Remove,
+                                    "confirm",
+                                    DialogKey::Enter,
+                                );
+                                if confirm.clicked_by(egui::PointerButton::Primary)
+                                    || key_activation_fires(&confirm, confirm_enter)
+                                {
+                                    for key in confirm_remove_dialog(&mut self.remove_dialog) {
+                                        cmds.push(Cmd::Uninstall(key));
+                                    }
+                                    dismissed = true;
+                                }
+                                // the focus target comes from the model: Cancel
+                                if focus_open && remove_dialog_focus_on_open() == "cancel" {
+                                    cancel.request_focus();
+                                }
+                                if cancel.clicked() {
+                                    dismissed = true;
+                                }
+                            });
+                        } else {
+                            let confirm = ui.add(tabs::danger_button(
+                                "Remove",
+                                crate::design::control::PRIMARY_MIN_H,
+                                dark,
+                            ));
+                            tabs::set_a11y_label(
+                                &confirm,
+                                egui::Role::Button,
+                                true,
+                                format!("Remove {} addons (asks first)", dlg.targets.len()),
+                            );
+                            // mouse click fires; keyboard activation fires only if
+                            // the table binds the key (it returns "ignore" for
+                            // the confirm: MOUSE-ONLY BY DESIGN)
+                            let confirm_enter = dialog_key_outcome(
+                                ModalDialog::Remove,
+                                "confirm",
+                                DialogKey::Enter,
+                            );
+                            if confirm.clicked_by(egui::PointerButton::Primary)
+                                || key_activation_fires(&confirm, confirm_enter)
+                            {
+                                for key in confirm_remove_dialog(&mut self.remove_dialog) {
+                                    cmds.push(Cmd::Uninstall(key));
+                                }
+                                dismissed = true;
                             }
-                            dismissed = true;
-                        }
-                        let cancel = ui.button("Cancel");
-                        // the focus target comes from the model: Cancel
-                        if focus_open && remove_dialog_focus_on_open() == "cancel" {
-                            cancel.request_focus();
-                        }
-                        if cancel.clicked() {
-                            dismissed = true;
+                            let cancel = ui.button("Cancel");
+                            // the focus target comes from the model: Cancel
+                            if focus_open && remove_dialog_focus_on_open() == "cancel" {
+                                cancel.request_focus();
+                            }
+                            if cancel.clicked() {
+                                dismissed = true;
+                            }
                         }
                     });
                 });
@@ -4630,61 +5104,31 @@ impl eframe::App for AppGui {
                 });
             });
         }
-        // ARC-124: with the backdrop up, the panel fills go transparent
-        // (the margins are kept exactly, so the layout math is untouched).
-        let panel_frame = |f: egui::Frame| {
-            if skin {
-                egui::Frame {
-                    fill: egui::Color32::TRANSPARENT,
-                    ..f
-                }
-            } else {
-                f
-            }
-        };
+        // ARC-124: the panel frames come from the shared shell builder
+        // (classic defaults, or transparent + the skin's content inset).
         let client_h = ui.available_rect_before_wrap().height();
-        let top_band = if skin {
-            client_h * crate::skin::geom::TAB_TOP_FRAC - tabs::row_height_at(2.0, self.cfg.ui.scale)
-        } else {
-            0.0
-        };
-        let top_frame = egui::Frame {
-            outer_margin: egui::Margin {
-                top: top_band.max(0.0) as i8,
-                ..Default::default()
-            },
-            ..egui::Frame::side_top_panel(ui.style())
-        };
-        egui::Panel::top("top")
-            .frame(panel_frame(top_frame))
-            .show(ui, |ui| {
-                // AF-PR4 (item 1): ONE header row. The round-3 shape kept the
-                // app-wide cluster (phase + Stop, flavor/offline) in its own
-                // band above the tab strip; idle, that band is mostly empty —
-                // "at the top where the toolbar used to is now blank empty
-                // space". The tab strip is now the top row and carries the
-                // cluster at its right; content flows up on every tab.
-                ui.horizontal(|ui| {
-                    self.tab_bar(ui);
-                    ui.add_space(12.0);
-                    self.top_bar(ui);
-                });
+        let (top_frame, bottom_frame, central_frame) =
+            self.shell_frames(ui.style(), skin, client_h);
+        egui::Panel::top("top").frame(top_frame).show(ui, |ui| {
+            // AF-PR4 (item 1): ONE header row. The round-3 shape kept the
+            // app-wide cluster (phase + Stop, flavor/offline) in its own
+            // band above the tab strip; idle, that band is mostly empty —
+            // "at the top where the toolbar used to is now blank empty
+            // space". The tab strip is now the top row and carries the
+            // cluster at its right; content flows up on every tab.
+            ui.horizontal(|ui| {
+                self.tab_bar(ui);
+                ui.add_space(12.0);
+                self.top_bar(ui);
             });
-        let foot_band = if skin { client_h * 0.027 } else { 0.0 };
-        let bottom_frame = egui::Frame {
-            outer_margin: egui::Margin {
-                bottom: foot_band.max(0.0) as i8,
-                ..Default::default()
-            },
-            ..egui::Frame::side_top_panel(ui.style())
-        };
+        });
         egui::Panel::bottom("status")
-            .frame(panel_frame(bottom_frame))
+            .frame(bottom_frame)
             .show(ui, |ui| {
                 self.status_bar(ui);
             });
         egui::CentralPanel::default()
-            .frame(panel_frame(egui::Frame::central_panel(ui.style())))
+            .frame(central_frame)
             .show(ui, |ui| {
                 self.render_tab(ui);
             });

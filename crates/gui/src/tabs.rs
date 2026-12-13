@@ -662,6 +662,13 @@ fn addons_tab_inner(
     // below the floor labels truncate - the ellipsis itself never clips).
     content[1] = content[1].max(ellipsized_version_w(app.cfg.ui.scale));
     content[2] = content[2].max(ellipsized_version_w(app.cfg.ui.scale));
+    // ARC-124: with the framed category-icon lane live (the skin's
+    // Comfortable rows), the Addon column's content floor grows by the lane
+    // so the name keeps its full truncation budget beside the slot. Classic
+    // and Compact layouts are untouched (the lane is 0 there).
+    if app.skin_on && !compact {
+        content[0] += row_height_at(crate::skin::geom::ROW_ICON_LANE, app.cfg.ui.scale);
+    }
     let mins = addons_min.map(|m| m.max(ellipsis_budget_w(app.cfg.ui.scale)));
     let spacing = ui.spacing().item_spacing.x;
     let table_avail = ui.available_width() - AUTO_W - spacing;
@@ -1098,181 +1105,211 @@ fn addons_tab_inner(
                     // read as text, rendered from the SAME badge state the
                     // glyphs used (zero new state)
                     let chip_w = crate::design::col::BADGE_CHIP;
+                    // ARC-124: the mockup's framed category-icon lane (01:
+                    // icon 42 between the checkbox and the name) - the skin's
+                    // Comfortable rows only, so the classic layout (and its
+                    // pixel probes) stay byte-identical. The store carries no
+                    // addon category, so the slot shows the guide's stable
+                    // generic art (the backpack): no lookups, no exceptions.
+                    let skin_lane = if app.skin_on && !compact {
+                        row_height_at(crate::skin::geom::ROW_ICON_LANE, app.cfg.ui.scale)
+                    } else {
+                        0.0
+                    };
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = crate::design::space::S;
-                        let chip = badge.as_ref().map(chip_text);
-                        let mut txt = egui::RichText::new(a.name.clone()).strong();
-                        if a.ignored {
-                            txt = txt.strikethrough().weak();
+                        if skin_lane > 0.0 {
+                            let cell = ui.max_rect();
+                            let isz = row_height_at(crate::skin::geom::ROW_ICON, app.cfg.ui.scale);
+                            let slot = egui::Rect::from_center_size(
+                                egui::pos2(cell.min.x + skin_lane * 0.5, cell.center().y),
+                                egui::vec2(isz, isz),
+                            );
+                            crate::skin::ctl::slot_frame(ui, slot, "backpack");
+                            ui.add_space(skin_lane);
                         }
-                        // AF-UI2-C3 (AFUI-17): Compact carries the folder
-                        // sub-line in the name's hover (the row is a single
-                        // line; the content is not lost, only relocated)
-                        let name = egui::Label::new(txt).truncate().selectable(false);
-                        // the chip slot is carved out of the name's right
-                        // side (only when a chip paints: the truncation
-                        // point is the ONLY thing a chip ever moves)
-                        let name_w = if chip.is_some() {
-                            (ui.available_width() - chip_w - crate::design::space::S)
-                                .max(crate::design::space::XL)
-                        } else {
-                            ui.available_width()
-                        };
-                        // AF-PR3C (item 1): the name paints LEFT in its
-                        // slot. `Ui::add_sized` lays its child out
-                        // `centered_and_justified`, which centers a
-                        // content-width galley in the full-width slot — the
-                        // ARC-103 checkbox column made the slot full-width,
-                        // so the owner's names rendered CENTER JUSTIFIED.
-                        // A left-aligned main axis restores the ARC-92
-                        // contract (name and sub-line share the cell edge
-                        // at every width and density); the slot keeps the
-                        // exact name_w truncation budget.
-                        let mut name_layout = egui::Layout::left_to_right(egui::Align::Center);
-                        name_layout.main_align = egui::Align::Min;
-                        let sub_hover = sub_line(&a.folders, &a.name, a.manual);
-                        let name_resp = ui
-                            .allocate_ui_with_layout(egui::vec2(name_w, 0.0), name_layout, |ui| {
-                                ui.add(name)
-                            })
-                            .inner;
-                        if compact && !sub_hover.is_empty() {
-                            let _ = name_resp.on_hover_text(sub_hover);
-                        }
-                        match (&badge, &chip) {
-                            (Some(RowStatus::Running { phase, .. }), Some(label)) => {
-                                ui.allocate_ui(egui::vec2(chip_w, 0.0), |ui| {
-                                    let sp = ui.spinner();
-                                    // spec 3: the spinner is an icon - mirror it
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = crate::design::space::S;
+                                let chip = badge.as_ref().map(chip_text);
+                                let mut txt = egui::RichText::new(a.name.clone()).strong();
+                                if a.ignored {
+                                    txt = txt.strikethrough().weak();
+                                }
+                                // AF-UI2-C3 (AFUI-17): Compact carries the folder
+                                // sub-line in the name's hover (the row is a single
+                                // line; the content is not lost, only relocated)
+                                let name = egui::Label::new(txt).truncate().selectable(false);
+                                // the chip slot is carved out of the name's right
+                                // side (only when a chip paints: the truncation
+                                // point is the ONLY thing a chip ever moves)
+                                let name_w = if chip.is_some() {
+                                    (ui.available_width() - chip_w - crate::design::space::S)
+                                        .max(crate::design::space::XL)
+                                } else {
+                                    ui.available_width()
+                                };
+                                // AF-PR3C (item 1): the name paints LEFT in its
+                                // slot. `Ui::add_sized` lays its child out
+                                // `centered_and_justified`, which centers a
+                                // content-width galley in the full-width slot — the
+                                // ARC-103 checkbox column made the slot full-width,
+                                // so the owner's names rendered CENTER JUSTIFIED.
+                                // A left-aligned main axis restores the ARC-92
+                                // contract (name and sub-line share the cell edge
+                                // at every width and density); the slot keeps the
+                                // exact name_w truncation budget.
+                                let mut name_layout =
+                                    egui::Layout::left_to_right(egui::Align::Center);
+                                name_layout.main_align = egui::Align::Min;
+                                let sub_hover = sub_line(&a.folders, &a.name, a.manual);
+                                let name_resp = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(name_w, 0.0),
+                                        name_layout,
+                                        |ui| ui.add(name),
+                                    )
+                                    .inner;
+                                if compact && !sub_hover.is_empty() {
+                                    let _ = name_resp.on_hover_text(sub_hover);
+                                }
+                                match (&badge, &chip) {
+                                    (Some(RowStatus::Running { phase, .. }), Some(label)) => {
+                                        ui.allocate_ui(egui::vec2(chip_w, 0.0), |ui| {
+                                            let sp = ui.spinner();
+                                            // spec 3: the spinner is an icon - mirror it
+                                            set_a11y_label(
+                                                &sp,
+                                                egui::Role::Status,
+                                                true,
+                                                spinner_a11y_label(phase),
+                                            );
+                                            let chip = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(label.clone()).small(),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(phase.clone());
+                                            set_a11y_label(
+                                                &chip,
+                                                egui::Role::Status,
+                                                true,
+                                                spinner_a11y_label(phase),
+                                            );
+                                        });
+                                    }
+                                    (Some(RowStatus::Done { text, .. }), Some(label)) => {
+                                        ui.allocate_ui(egui::vec2(chip_w, 0.0), |ui| {
+                                            let done = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(label.clone())
+                                                            .color(tone(ui, Tone::Good))
+                                                            .strong()
+                                                            .small(),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(text.clone());
+                                            // spec 3: the check glyph reads as its text
+                                            set_a11y_label(
+                                                &done,
+                                                egui::Role::Status,
+                                                true,
+                                                format!("done: {text}"),
+                                            );
+                                        });
+                                    }
+                                    (Some(RowStatus::Failed { text, .. }), Some(label)) => {
+                                        ui.allocate_ui(egui::vec2(chip_w, 0.0), |ui| {
+                                            let warn = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(label.clone())
+                                                            .color(tone(ui, Tone::Bad))
+                                                            .strong()
+                                                            .small(),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(format!(
+                                                    "{text} \u{2014} open the trace"
+                                                ))
+                                                .interact(egui::Sense::click());
+                                            // spec 3: a clickable icon is a button to a
+                                            // screen reader - name it with the failure
+                                            set_a11y_label(
+                                                &warn,
+                                                egui::Role::Button,
+                                                true,
+                                                format!("failed: {text} - open the trace"),
+                                            );
+                                            if warn.clicked() {
+                                                trace_req = Some((a.key.clone(), a.name.clone()));
+                                            }
+                                        });
+                                    }
+                                    (None, _) => {}
+                                    _ => {}
+                                }
+                                // (the visible name IS the accessible name: Label
+                                // emits its text to the a11y tree; a11y_text adds
+                                // the rest)
+                            });
+                            // AF-UX3b spec 6: drop folder names that just repeat the
+                            // addon title (the dedupe rule; see [`sub_line`])
+                            // AF-UI2-C3 (AFUI-10 / INT-6): an unacknowledged
+                            // failure REPLACES the sub-line with its reason - the
+                            // row is self-explanatory, keyboard/touch reachable
+                            // AF-UI2-C3 (AFUI-17): the sub-line paints only in
+                            // Comfortable (Compact moves it to the name's hover;
+                            // failures keep their reason on the chip's hover)
+                            let failure_reason = match &badge {
+                                Some(crate::rowstate::RowStatus::Failed {
+                                    text,
+                                    acknowledged: false,
+                                    ..
+                                }) => Some(text.clone()),
+                                _ => None,
+                            };
+                            let sub = match &failure_reason {
+                                Some(reason) => crate::rowstate::failure_sub_line(reason),
+                                None => sub_line(&a.folders, &a.name, a.manual),
+                            };
+                            if !sub.is_empty() && !compact {
+                                let sub = cap_chars(&sub, 96);
+                                // AF-UI2-P1 (P2-7): the sub-line bumps to Small
+                                // +0.5 pt in Comfortable (the 11 pt weak read at
+                                // the row foot); Compact keeps the base Small on
+                                // the name's hover (unchanged)
+                                let rich = egui::RichText::new(sub).size(sub_line_pt(density));
+                                let rich = if failure_reason.is_some() {
+                                    rich.color(tone(ui, Tone::Bad))
+                                } else {
+                                    rich.weak()
+                                };
+                                // AF-PR2A-3 (Fix A, ARC-63) + AF-PR3B item 1: the
+                                // title and the sub-line share ONE left x - both
+                                // sit at the cell's left edge (the chip slot moved
+                                // behind the name, so the pair no longer needs a
+                                // leading reservation to stay aligned)
+                                let lbl = ui.add(egui::Label::new(rich).truncate());
+                                if let Some(reason) = &failure_reason {
                                     set_a11y_label(
-                                        &sp,
-                                        egui::Role::Status,
-                                        true,
-                                        spinner_a11y_label(phase),
-                                    );
-                                    let chip = ui
-                                        .add(
-                                            egui::Label::new(
-                                                egui::RichText::new(label.clone()).small(),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(phase.clone());
-                                    set_a11y_label(
-                                        &chip,
-                                        egui::Role::Status,
-                                        true,
-                                        spinner_a11y_label(phase),
-                                    );
-                                });
-                            }
-                            (Some(RowStatus::Done { text, .. }), Some(label)) => {
-                                ui.allocate_ui(egui::vec2(chip_w, 0.0), |ui| {
-                                    let done = ui
-                                        .add(
-                                            egui::Label::new(
-                                                egui::RichText::new(label.clone())
-                                                    .color(tone(ui, Tone::Good))
-                                                    .strong()
-                                                    .small(),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(text.clone());
-                                    // spec 3: the check glyph reads as its text
-                                    set_a11y_label(
-                                        &done,
-                                        egui::Role::Status,
-                                        true,
-                                        format!("done: {text}"),
-                                    );
-                                });
-                            }
-                            (Some(RowStatus::Failed { text, .. }), Some(label)) => {
-                                ui.allocate_ui(egui::vec2(chip_w, 0.0), |ui| {
-                                    let warn = ui
-                                        .add(
-                                            egui::Label::new(
-                                                egui::RichText::new(label.clone())
-                                                    .color(tone(ui, Tone::Bad))
-                                                    .strong()
-                                                    .small(),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(format!("{text} \u{2014} open the trace"))
-                                        .interact(egui::Sense::click());
-                                    // spec 3: a clickable icon is a button to a
-                                    // screen reader - name it with the failure
-                                    set_a11y_label(
-                                        &warn,
+                                        &lbl,
                                         egui::Role::Button,
                                         true,
-                                        format!("failed: {text} - open the trace"),
+                                        format!("failed: {reason} - open the trace"),
                                     );
-                                    if warn.clicked() {
+                                    lbl.clone().on_hover_text("Open the trace for this addon");
+                                    if lbl.interact(egui::Sense::click()).clicked() {
                                         trace_req = Some((a.key.clone(), a.name.clone()));
                                     }
-                                });
+                                }
                             }
-                            (None, _) => {}
-                            _ => {}
-                        }
-                        // (the visible name IS the accessible name: Label
-                        // emits its text to the a11y tree; a11y_text adds
-                        // the rest)
-                    });
-                    // AF-UX3b spec 6: drop folder names that just repeat the
-                    // addon title (the dedupe rule; see [`sub_line`])
-                    // AF-UI2-C3 (AFUI-10 / INT-6): an unacknowledged
-                    // failure REPLACES the sub-line with its reason - the
-                    // row is self-explanatory, keyboard/touch reachable
-                    // AF-UI2-C3 (AFUI-17): the sub-line paints only in
-                    // Comfortable (Compact moves it to the name's hover;
-                    // failures keep their reason on the chip's hover)
-                    let failure_reason = match &badge {
-                        Some(crate::rowstate::RowStatus::Failed {
-                            text,
-                            acknowledged: false,
-                            ..
-                        }) => Some(text.clone()),
-                        _ => None,
-                    };
-                    let sub = match &failure_reason {
-                        Some(reason) => crate::rowstate::failure_sub_line(reason),
-                        None => sub_line(&a.folders, &a.name, a.manual),
-                    };
-                    if !sub.is_empty() && !compact {
-                        let sub = cap_chars(&sub, 96);
-                        // AF-UI2-P1 (P2-7): the sub-line bumps to Small
-                        // +0.5 pt in Comfortable (the 11 pt weak read at
-                        // the row foot); Compact keeps the base Small on
-                        // the name's hover (unchanged)
-                        let rich = egui::RichText::new(sub).size(sub_line_pt(density));
-                        let rich = if failure_reason.is_some() {
-                            rich.color(tone(ui, Tone::Bad))
-                        } else {
-                            rich.weak()
-                        };
-                        // AF-PR2A-3 (Fix A, ARC-63) + AF-PR3B item 1: the
-                        // title and the sub-line share ONE left x - both
-                        // sit at the cell's left edge (the chip slot moved
-                        // behind the name, so the pair no longer needs a
-                        // leading reservation to stay aligned)
-                        let lbl = ui.add(egui::Label::new(rich).truncate());
-                        if let Some(reason) = &failure_reason {
-                            set_a11y_label(
-                                &lbl,
-                                egui::Role::Button,
-                                true,
-                                format!("failed: {reason} - open the trace"),
-                            );
-                            lbl.clone().on_hover_text("Open the trace for this addon");
-                            if lbl.interact(egui::Sense::click()).clicked() {
-                                trace_req = Some((a.key.clone(), a.name.clone()));
-                            }
-                        }
-                    }
+                        }); // end text-column vertical (the icon-lane wrapper)
+                    }); // end icon-lane horizontal
                 });
 
                 row.col(|ui| {
@@ -2439,7 +2476,15 @@ fn header_cell(
         // AF-PR3B verdict (ARC-107): a right-aligned header label occupies the
         // cell's right edge, so the caret mirrors to the left edge there —
         // never inside the glyph band.
-        let cx = if right {
+        let cx = if skin {
+            // the mockup rides the caret directly after the label (the bronze
+            // head has no gutter at the column's far edge)
+            if right {
+                x - 12.0
+            } else {
+                x + galley.rect.width() + 12.0
+            }
+        } else if right {
             r.min.x + 8.0
         } else {
             r.right() - 8.0
@@ -2458,21 +2503,29 @@ fn header_cell(
                 egui::pos2(cx, cy + 3.5),
             ]
         };
-        let color = ui.visuals().text_color();
+        let color = if skin {
+            crate::skin::ink::GOLD
+        } else {
+            ui.visuals().text_color()
+        };
         ui.painter().add(egui::Shape::convex_polygon(
             pts.to_vec(),
             color,
             egui::Stroke::NONE,
         ));
         // underline bar marks the active column across the whole header cell
-        let stroke = egui::Stroke::new(1.5, color);
-        ui.painter().line_segment(
-            [
-                egui::pos2(r.min.x + 2.0, r.max.y - 1.0),
-                egui::pos2(r.max.x - 2.0, r.max.y - 1.0),
-            ],
-            stroke,
-        );
+        // (the skin's bronze head marks the active column with the bright
+        // label + the caret instead of a bar across the band)
+        if !skin {
+            let stroke = egui::Stroke::new(1.5, color);
+            ui.painter().line_segment(
+                [
+                    egui::pos2(r.min.x + 2.0, r.max.y - 1.0),
+                    egui::pos2(r.max.x - 2.0, r.max.y - 1.0),
+                ],
+                stroke,
+            );
+        }
     }
     resp
 }
@@ -6782,7 +6835,12 @@ mod af_ui2p1_modal_tests {
             "drop-confirm",
         ] {
             let at = src.find(id).unwrap_or_else(|| panic!("{id} modal"));
-            let window = &src[at..(at + 900).min(src.len())];
+            // ARC-124: the remove-confirm body carries the skinned dialog
+            // branch before the classic title row, so the grammar scan window
+            // spans the whole modal site (the NEXT modal starts far below);
+            // the assertion itself is unchanged - every confirm still carries
+            // the title row + the scrim (P1-3 spec 3 + spec 1).
+            let window = &src[at..(at + 3200).min(src.len())];
             assert!(
                 window.contains("modal_title_row"),
                 "{id} carries the title row (P1-3 spec 3)"

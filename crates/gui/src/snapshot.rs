@@ -186,6 +186,18 @@ pub fn render(
     ppp: f32,
     dark: bool,
 ) -> (usize, usize, Vec<Color32>) {
+    render_with(app, size, ppp, dark, false)
+}
+
+/// `dialogs` also runs the real modal pass (the Remove confirmation renders
+/// its own Modal + scrim exactly as the live `ui` fn does after the panels).
+pub fn render_with(
+    app: &mut AppGui,
+    size: [f32; 2],
+    ppp: f32,
+    dark: bool,
+    dialogs: bool,
+) -> (usize, usize, Vec<Color32>) {
     app.window_size = Some(Vec2::new(size[0], size[1]));
     let ctx = egui::Context::default();
     crate::setup_style(&ctx);
@@ -198,55 +210,30 @@ pub fn render(
     // forced scale - lives in the app sources, not here)
     ctx.set_pixels_per_point(ppp);
 
-    fn paint(app: &mut AppGui, ui: &mut egui::Ui) {
+    fn paint(app: &mut AppGui, ui: &mut egui::Ui, dialogs: bool) {
         let skin = app.paint_vanilla_backdrop(ui);
-        let pf = |f: egui::Frame| {
-            if skin {
-                egui::Frame {
-                    fill: Color32::TRANSPARENT,
-                    ..f
-                }
-            } else {
-                f
-            }
-        };
-        let ch = ui.available_rect_before_wrap().height();
-        let top_band = if skin {
-            ch * crate::skin::geom::TAB_TOP_FRAC
-        } else {
-            0.0
-        };
-        let top_frame = egui::Frame {
-            outer_margin: egui::Margin {
-                top: top_band as i8,
-                ..Default::default()
-            },
-            ..egui::Frame::side_top_panel(ui.style())
-        };
-        egui::Panel::top("top").frame(pf(top_frame)).show(ui, |ui| {
+        let client_h = ui.available_rect_before_wrap().height();
+        let (top_frame, bottom_frame, central_frame) = app.shell_frames(ui.style(), skin, client_h);
+        egui::Panel::top("top").frame(top_frame).show(ui, |ui| {
             ui.horizontal(|ui| {
                 app.tab_bar(ui);
                 ui.add_space(12.0);
                 app.top_bar(ui);
             });
         });
-        let bottom_frame = egui::Frame {
-            outer_margin: egui::Margin {
-                bottom: if skin { (ch * 0.027) as i8 } else { 0 },
-                ..Default::default()
-            },
-            ..egui::Frame::side_top_panel(ui.style())
-        };
         egui::Panel::bottom("status")
-            .frame(pf(bottom_frame))
+            .frame(bottom_frame)
             .show(ui, |ui| {
                 app.status_bar(ui);
             });
         egui::CentralPanel::default()
-            .frame(pf(egui::Frame::central_panel(ui.style())))
+            .frame(central_frame)
             .show(ui, |ui| {
                 app.render_tab(ui);
             });
+        if dialogs {
+            app.dialogs(&ui.ctx().clone());
+        }
     }
 
     let input = || egui::RawInput {
@@ -261,7 +248,7 @@ pub fn render(
     let mut ppp_out = ppp;
     let mut settled = false;
     for _ in 0..16 {
-        let mut out = ctx.run_ui(input(), |ui| paint(app, ui));
+        let mut out = ctx.run_ui(input(), |ui| paint(app, ui, dialogs));
         for (id, deltas) in &out.textures_delta.set {
             for delta in deltas {
                 let img = match &delta.image {
@@ -541,6 +528,35 @@ fn snap(name: &str, tab: Tab, size: [f32; 2], ppp: f32, dark: bool) {
     eprintln!("snapshot: {path}");
 }
 
+/// Screen 07: the removal confirmation modal over the Addons table. The
+/// dialog is opened from the real bulk path (a selection + the confirm), so
+/// the capture shows the actual dialog state, not a fake.
+fn snap_remove(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
+    std::fs::create_dir_all(out_dir()).ok();
+    let mut app = fixture_app(Tab::Addons);
+    // select the two fixtures that carry an update (Forge, Auction)
+    app.selection.insert("curse:1004".into());
+    app.selection.insert("curse:1005".into());
+    let targets: Vec<(String, String)> = app
+        .addons
+        .iter()
+        .filter(|a| app.selection.contains(&a.key))
+        .map(|a| (a.key.clone(), a.name.clone()))
+        .collect();
+    app.remove_dialog = Some(crate::app::RemoveDialog { targets });
+    let (w, h, buf) = render_with(&mut app, size, ppp, dark, true);
+    let path = format!(
+        "{}/{}-{}x{}-p{}.png",
+        out_dir(),
+        name,
+        size[0] as i32,
+        size[1] as i32,
+        ppp
+    );
+    write_png(&path, w, h, &buf);
+    eprintln!("snapshot: {path}");
+}
+
 #[test]
 fn af124_snapshots() {
     if std::env::var_os("AF_SNAPSHOT").is_none() {
@@ -553,4 +569,5 @@ fn af124_snapshots() {
     snap("05-log", Tab::Log, [1440.0, 1040.0], 1.0, true);
     snap("06-help", Tab::Help, [1440.0, 1040.0], 1.0, true);
     snap("01-light", Tab::Addons, [1440.0, 1040.0], 1.0, false);
+    snap_remove("07-remove", [1440.0, 1040.0], 1.0, true);
 }
