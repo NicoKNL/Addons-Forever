@@ -670,7 +670,13 @@ fn af124_snapshots() {
     // scaling (ppp 1.5 = 150%, 2.0 = 200%); the fixtures stay offline.
     snap("01-1280", Tab::Addons, [1280.0, 860.0], 1.0, true);
     snap("01-2560", Tab::Addons, [2560.0, 1440.0], 1.0, true);
-    snap("02-discover-2560", Tab::Discover, [2560.0, 1440.0], 1.0, true);
+    snap(
+        "02-discover-2560",
+        Tab::Discover,
+        [2560.0, 1440.0],
+        1.0,
+        true,
+    );
     snap("04-1280", Tab::Settings, [1280.0, 860.0], 1.0, true);
     snap("06-1280", Tab::Help, [1280.0, 860.0], 1.0, true);
     snap("01-scale150", Tab::Addons, [1440.0, 1040.0], 1.5, true);
