@@ -12,6 +12,9 @@ mod icon;
 mod rowstate;
 mod selfupdate;
 mod single;
+mod skin;
+#[cfg(test)]
+mod snapshot;
 mod tabs;
 mod tray;
 mod worker;
@@ -263,16 +266,20 @@ pub mod theme {
 
 fn setup_style(ctx: &egui::Context) {
     let os_fonts = ui_font_data();
-    if !os_fonts.is_empty() {
+    {
+        // ARC-124: the vanilla skin fonts (the guide's families) install
+        // first; the OS faces stay behind them as the fallback chain for
+        // missing glyphs.
         let mut defs = egui::FontDefinitions::default();
+        skin::font::install(&mut defs);
         for (i, f) in os_fonts.into_iter().enumerate() {
             defs.font_data
                 .insert(format!("os-ui-{i}"), std::sync::Arc::new(f));
             if let Some(fam) = defs.families.get_mut(&egui::FontFamily::Proportional) {
-                fam.insert(0, format!("os-ui-{i}"));
+                fam.insert(1, format!("os-ui-{i}"));
             }
             if let Some(fam) = defs.families.get_mut(&egui::FontFamily::Monospace) {
-                fam.push(format!("os-ui-{i}"));
+                fam.insert(1, format!("os-ui-{i}"));
             }
         }
         ctx.set_fonts(defs);

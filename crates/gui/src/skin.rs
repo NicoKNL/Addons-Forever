@@ -1,0 +1,771 @@
+//! ARC-124: the "Vanilla WoW 2004" skin layer.
+//!
+//! One home for the redesign's build-time assets (the supplied skin PNGs, the
+//! four font families + their OFL notices, embedded via `include_bytes!` -
+//! no runtime files, no downloads), their decoded textures (loaded once per
+//! context and cached), the atlas coordinates from the brief's `atlas.json`
+//! (a build reference; the JSON itself is not shipped), the nine-slice paint
+//! recipe from `Skin/Guide.txt`, and the font registration.
+//!
+//! Every texture draw here is DECORATION painted behind/around real egui
+//! widgets: interaction geometry, Responses, focus, and accessibility
+//! metadata stay egui's own. The skin applies to the Dark appearance (the
+//! brief's subject); Light keeps the pre-redesign chrome.
+//!
+//! The layer is delivered incrementally across the redesign phases (shell ->
+//! widgets -> table -> the remaining screens); some items are consumed only
+//! by a later phase, so the dead-code lint stays off for this module rather
+//! than scattering per-item allows.
+#![allow(dead_code)]
+
+use std::sync::Arc;
+
+use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+
+/// The bundled artwork. 2x transparent skins under `assets/skin/` (the brief
+/// ships them at two pixels per logical point).
+pub mod art {
+    pub const FRAME: &[u8] = include_bytes!("../../../assets/skin/frame.png");
+    pub const DISCOVER: &[u8] = include_bytes!("../../../assets/skin/discover.png");
+    pub const BOOK: &[u8] = include_bytes!("../../../assets/skin/book.png");
+    pub const ICONS: &[u8] = include_bytes!("../../../assets/skin/icons.png");
+    pub const MARKS: &[u8] = include_bytes!("../../../assets/skin/marks.png");
+
+    pub const STEEL: &[u8] = include_bytes!("../../../assets/skin/parts/steel.png");
+    pub const CRIMSON: &[u8] = include_bytes!("../../../assets/skin/parts/crimson.png");
+    pub const SLIM: &[u8] = include_bytes!("../../../assets/skin/parts/slim.png");
+    pub const UPDATE: &[u8] = include_bytes!("../../../assets/skin/parts/update.png");
+    pub const INSET: &[u8] = include_bytes!("../../../assets/skin/parts/inset.png");
+    pub const TAB: &[u8] = include_bytes!("../../../assets/skin/parts/tab.png");
+    pub const ACTIVE_TAB: &[u8] = include_bytes!("../../../assets/skin/parts/active-tab.png");
+    pub const PANEL: &[u8] = include_bytes!("../../../assets/skin/parts/panel.png");
+    pub const DIALOG: &[u8] = include_bytes!("../../../assets/skin/parts/dialog.png");
+    pub const TABLE_HEAD: &[u8] = include_bytes!("../../../assets/skin/parts/table-head.png");
+    pub const BOX: &[u8] = include_bytes!("../../../assets/skin/parts/box.png");
+    pub const CHECKED: &[u8] = include_bytes!("../../../assets/skin/parts/checked.png");
+    pub const SOME: &[u8] = include_bytes!("../../../assets/skin/parts/some.png");
+    pub const SCROLL_THUMB: &[u8] = include_bytes!("../../../assets/skin/parts/scroll-thumb.png");
+    pub const FLOURISH: &[u8] = include_bytes!("../../../assets/skin/parts/flourish.png");
+    pub const WORDMARK: &[u8] = include_bytes!("../../../assets/skin/parts/wordmark.png");
+
+    pub const FONT_ECZAR: &[u8] =
+        include_bytes!("../../../assets/skin/fonts/eczar/Eczar_700Bold.ttf");
+    pub const FONT_LORA: &[u8] =
+        include_bytes!("../../../assets/skin/fonts/lora/Lora_400Regular.ttf");
+    pub const FONT_LORA_BOLD: &[u8] =
+        include_bytes!("../../../assets/skin/fonts/lora/Lora_700Bold.ttf");
+    pub const FONT_LATO: &[u8] =
+        include_bytes!("../../../assets/skin/fonts/lato/Lato_400Regular.ttf");
+    pub const FONT_LATO_BOLD: &[u8] =
+        include_bytes!("../../../assets/skin/fonts/lato/Lato_700Bold.ttf");
+    pub const FONT_DMMONO: &[u8] =
+        include_bytes!("../../../assets/skin/fonts/dm-mono/DMMono_400Regular.ttf");
+
+    /// The OFL notices travel with the redistributed fonts (the brief's
+    /// license rule); embedded so the single portable binary carries them.
+    pub const OFL_ECZAR: &str = include_str!("../../../assets/skin/fonts/eczar/OFL.txt");
+    pub const OFL_LORA: &str = include_str!("../../../assets/skin/fonts/lora/OFL.txt");
+    pub const OFL_LATO: &str = include_str!("../../../assets/skin/fonts/lato/OFL.txt");
+    pub const OFL_DMMONO: &str = include_str!("../../../assets/skin/fonts/dm-mono/OFL.txt");
+}
+
+/// The icon atlas (`icons.png`, 1254 x 1254, 25 tiles) and the marks atlas
+/// (`marks.png`, 320 x 256, 16 white glyphs on transparency). The rects are
+/// the brief's `atlas.json` source-pixel rectangles, transcribed here so no
+/// runtime JSON file exists.
+pub mod atlas {
+    use egui::{Pos2, Rect};
+
+    pub const ICONS_PX: [u32; 2] = [1254, 1254];
+    pub const MARKS_PX: [u32; 2] = [320, 256];
+
+    /// `icons.png` tiles by atlas name (source px rect).
+    pub fn icon_rect(name: &str) -> [u32; 4] {
+        match name {
+            "key" => [3, 3, 244, 244],
+            "backpack" => [254, 3, 244, 244],
+            "compass" => [505, 3, 244, 244],
+            "gear" => [755, 3, 244, 244],
+            "quill" => [1006, 3, 244, 244],
+            "book" => [3, 254, 244, 244],
+            "dungeon" => [254, 254, 244, 244],
+            "helmet" => [505, 254, 244, 244],
+            "quest-pin" => [755, 254, 244, 244],
+            "forge" => [1006, 254, 244, 244],
+            "auction" => [3, 505, 244, 244],
+            "portal" => [254, 505, 244, 244],
+            "map" => [505, 505, 244, 244],
+            "plus" => [755, 505, 244, 244],
+            "coins" => [1006, 505, 244, 244],
+            "glove" => [3, 755, 244, 244],
+            "globe" => [254, 755, 244, 244],
+            "tools" => [505, 755, 244, 244],
+            "potion" => [755, 755, 244, 244],
+            "question" => [1006, 755, 244, 244],
+            "scroll" => [3, 1006, 244, 244],
+            "eye" => [254, 1006, 244, 244],
+            "chest" => [505, 1006, 244, 244],
+            "skull" => [755, 1006, 244, 244],
+            "lens" => [1006, 1006, 244, 244],
+            // an unknown category gets the stable generic icon (the guide's
+            // backpack); never a network lookup, never a name exception.
+            _ => [254, 3, 244, 244],
+        }
+    }
+
+    /// `marks.png` glyphs by atlas name (source px rect).
+    pub fn mark_rect(name: &str) -> [u32; 4] {
+        match name {
+            "up" => [0, 0, 64, 64],
+            "refresh" => [64, 0, 64, 64],
+            "scan" => [128, 0, 64, 64],
+            "folder" => [192, 0, 64, 64],
+            "save" => [256, 0, 64, 64],
+            "check" => [0, 64, 64, 64],
+            "glass" => [64, 64, 64, 64],
+            "close" => [128, 64, 64, 64],
+            "globe" => [192, 64, 64, 64],
+            "clock" => [256, 64, 64, 64],
+            "chain" => [0, 128, 64, 64],
+            "text" => [64, 128, 64, 64],
+            "copy" => [128, 128, 64, 64],
+            "open" => [192, 128, 64, 64],
+            "trash" => [256, 128, 64, 64],
+            "stop" => [0, 192, 64, 64],
+            _ => [0, 0, 64, 64],
+        }
+    }
+
+    /// Convert a source-px rect into a 0..1 uv Rect for the given image size.
+    pub fn uv(rect: [u32; 4], img: [u32; 2]) -> Rect {
+        let [x, y, w, h] = rect;
+        let (iw, ih) = (img[0] as f32, img[1] as f32);
+        Rect::from_min_max(
+            Pos2::new(x as f32 / iw, y as f32 / ih),
+            Pos2::new((x + w) as f32 / iw, (y + h) as f32 / ih),
+        )
+    }
+}
+
+/// Decode a PNG into a premultiplied egui `ColorImage` (the texture format).
+fn decode_png(bytes: &[u8]) -> ColorImage {
+    use png::ColorType;
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder
+        .read_info()
+        .expect("embedded skin PNG must be readable");
+    let mut buf = vec![0u8; reader.output_buffer_size().unwrap_or(0)];
+    let palette: Vec<u8> = reader
+        .info()
+        .palette
+        .as_deref()
+        .map(<[u8]>::to_vec)
+        .unwrap_or_default();
+    let info = reader
+        .next_frame(&mut buf)
+        .expect("embedded skin PNG must decode");
+    let (w, h) = (info.width as usize, info.height as usize);
+    match info.color_type {
+        ColorType::Rgba => {}
+        ColorType::Rgb => {
+            let mut rgba = vec![0u8; w * h * 4];
+            for i in 0..w * h {
+                rgba[i * 4..i * 4 + 3].copy_from_slice(&buf[i * 3..i * 3 + 3]);
+                rgba[i * 4 + 3] = 255;
+            }
+            buf = rgba;
+        }
+        ColorType::Grayscale => {
+            let mut rgba = vec![0u8; w * h * 4];
+            for i in 0..w * h {
+                let g = buf.get(i).copied().unwrap_or(0);
+                rgba[i * 4..i * 4 + 3].copy_from_slice(&[g, g, g]);
+                rgba[i * 4 + 3] = 255;
+            }
+            buf = rgba;
+        }
+        ColorType::GrayscaleAlpha => {
+            let mut rgba = vec![0u8; w * h * 4];
+            for i in 0..w * h {
+                let (g, a) = (
+                    buf.get(i * 2).copied().unwrap_or(0),
+                    buf.get(i * 2 + 1).copied().unwrap_or(0),
+                );
+                rgba[i * 4..i * 4 + 3].copy_from_slice(&[g, g, g]);
+                rgba[i * 4 + 3] = a;
+            }
+            buf = rgba;
+        }
+        other => {
+            if other != png::ColorType::Indexed || palette.is_empty() {
+                panic!("unsupported skin PNG color type {other:?}");
+            }
+            let mut rgba = vec![0u8; w * h * 4];
+            for i in 0..w * h {
+                let idx = buf.get(i).copied().unwrap_or(0) as usize;
+                if let Some(p) = idx.checked_mul(4).and_then(|o| palette.get(o..o + 4)) {
+                    rgba[i * 4..i * 4 + 4].copy_from_slice(p);
+                }
+            }
+            buf = rgba;
+        }
+    }
+    let mut img = ColorImage::from_rgba_unmultiplied([w, h], &buf);
+    for p in img.pixels.iter_mut() {
+        let [r, g, b, a] = p.to_array();
+        if a != 255 {
+            let m = |v: u8| ((v as u16 * a as u16) / 255) as u8;
+            *p = Color32::from_rgba_premultiplied(m(r), m(g), m(b), a);
+        }
+    }
+    img
+}
+
+/// The decoded, uploaded textures. Linear filtering: the skin art is
+/// painted art (the guide); the app's own pixel art keeps its existing
+/// nearest-neighbor path elsewhere.
+pub struct SkinTextures {
+    frame: TextureHandle,
+    wordmark: TextureHandle,
+    flourish: TextureHandle,
+    steel: TextureHandle,
+    crimson: TextureHandle,
+    slim: TextureHandle,
+    update: TextureHandle,
+    inset: TextureHandle,
+    tab: TextureHandle,
+    active_tab: TextureHandle,
+    panel: TextureHandle,
+    dialog: TextureHandle,
+    table_head: TextureHandle,
+    box_idle: TextureHandle,
+    box_checked: TextureHandle,
+    box_some: TextureHandle,
+    scroll_thumb: TextureHandle,
+    discover: TextureHandle,
+    book: TextureHandle,
+    icons: TextureHandle,
+    marks: TextureHandle,
+}
+
+const TEXTURE_OPTS: TextureOptions = TextureOptions::LINEAR;
+
+impl SkinTextures {
+    fn load(ctx: &egui::Context) -> Self {
+        let tex =
+            |name: &str, bytes: &[u8]| ctx.load_texture(name, decode_png(bytes), TEXTURE_OPTS);
+        Self {
+            frame: tex("af-skin-frame", art::FRAME),
+            wordmark: tex("af-skin-wordmark", art::WORDMARK),
+            flourish: tex("af-skin-flourish", art::FLOURISH),
+            steel: tex("af-skin-steel", art::STEEL),
+            crimson: tex("af-skin-crimson", art::CRIMSON),
+            slim: tex("af-skin-slim", art::SLIM),
+            update: tex("af-skin-update", art::UPDATE),
+            inset: tex("af-skin-inset", art::INSET),
+            tab: tex("af-skin-tab", art::TAB),
+            active_tab: tex("af-skin-active-tab", art::ACTIVE_TAB),
+            panel: tex("af-skin-panel", art::PANEL),
+            dialog: tex("af-skin-dialog", art::DIALOG),
+            table_head: tex("af-skin-table-head", art::TABLE_HEAD),
+            box_idle: tex("af-skin-box", art::BOX),
+            box_checked: tex("af-skin-checked", art::CHECKED),
+            box_some: tex("af-skin-some", art::SOME),
+            scroll_thumb: tex("af-skin-scroll-thumb", art::SCROLL_THUMB),
+            discover: tex("af-skin-discover", art::DISCOVER),
+            book: tex("af-skin-book", art::BOOK),
+            icons: tex("af-skin-icons", art::ICONS),
+            marks: tex("af-skin-marks", art::MARKS),
+        }
+    }
+}
+
+/// The skin textures, decoded and uploaded once per context (cached).
+pub fn textures(ctx: &egui::Context) -> Arc<SkinTextures> {
+    let key = egui::Id::NULL.with("af-skin-textures");
+    if let Some(t) = ctx.data_mut(|d| d.get_temp::<Arc<SkinTextures>>(key)) {
+        return t;
+    }
+    let t = Arc::new(SkinTextures::load(ctx));
+    ctx.data_mut(|d| d.insert_temp(key, t.clone()));
+    t
+}
+
+/// The nine-slice source cuts per part shape, in source pixels from both
+/// opposing edges (the guide's measured table), stored as logical-point caps
+/// (the source is 2x, so `px / 2` points on each destination end).
+pub mod cuts {
+    /// (x cut px, y cut px) per the guide's texture recipe.
+    pub const STEEL: (f32, f32) = (18.0, 18.0);
+    pub const CRIMSON: (f32, f32) = (18.0, 18.0);
+    pub const SLIM: (f32, f32) = (18.0, 18.0);
+    pub const UPDATE: (f32, f32) = (18.0, 18.0);
+    pub const INSET: (f32, f32) = (18.0, 18.0);
+    pub const TAB: (f32, f32) = (26.0, 18.0);
+    pub const ACTIVE_TAB: (f32, f32) = (26.0, 18.0);
+    pub const PANEL: (f32, f32) = (26.0, 18.0);
+    pub const DIALOG: (f32, f32) = (80.0, 56.0);
+}
+
+/// Paint a nine-slice: corners unchanged, edges stretched along one axis,
+/// center from the middle patch. Caps use half the source cut in logical
+/// points, clamped to at most half the destination (the guide's recipe); the
+/// shared edges snap to the same coordinates on both sides of a seam so
+/// adjacent quads never gap.
+pub fn paint_nine(
+    painter: &egui::Painter,
+    tex: &TextureHandle,
+    img_px: [u32; 2],
+    cut: (f32, f32),
+    rect: Rect,
+    tint: Color32,
+) {
+    if rect.area() <= 0.0 {
+        return;
+    }
+    let (iw, ih) = (img_px[0] as f32, img_px[1] as f32);
+    let (cx, cy) = cut;
+    // destination caps: cut px / 2 logical pt, clamped to half the rect
+    let cap_x = (cx / 2.0).min(rect.width() / 2.0);
+    let cap_y = (cy / 2.0).min(rect.height() / 2.0);
+    let xs = [
+        rect.min.x,
+        rect.min.x + cap_x,
+        rect.max.x - cap_x,
+        rect.max.x,
+    ];
+    let ys = [
+        rect.min.y,
+        rect.min.y + cap_y,
+        rect.max.y - cap_y,
+        rect.max.y,
+    ];
+    let us = [0.0, cx / iw, 1.0 - cx / iw, 1.0];
+    let vs = [0.0, cy / ih, 1.0 - cy / ih, 1.0];
+    let id = tex.id();
+    for i in 0..3 {
+        for j in 0..3 {
+            // degenerate middle spans (rect smaller than the caps) collapse
+            let (x0, x1) = (xs[i].min(xs[i + 1]), xs[i + 1]);
+            let (y0, y1) = (ys[j].min(ys[j + 1]), ys[j + 1]);
+            if x1 - x0 <= 0.0 || y1 - y0 <= 0.0 {
+                continue;
+            }
+            let r = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+            let uv = Rect::from_min_max(Pos2::new(us[i], vs[j]), Pos2::new(us[i + 1], vs[j + 1]));
+            painter.image(id, r, uv, tint);
+        }
+    }
+}
+
+/// Part source sizes in px (the texture's own extent, for uv math).
+pub mod px {
+    pub const STEEL: [u32; 2] = [304, 80];
+    pub const CRIMSON: [u32; 2] = [304, 80];
+    pub const SLIM: [u32; 2] = [208, 60];
+    pub const UPDATE: [u32; 2] = [208, 60];
+    pub const INSET: [u32; 2] = [304, 80];
+    pub const TAB: [u32; 2] = [372, 96];
+    pub const PANEL: [u32; 2] = [240, 200];
+    pub const DIALOG: [u32; 2] = [384, 288];
+    pub const TABLE_HEAD: [u32; 2] = [384, 76];
+    pub const CHECK_BOX: [u32; 2] = [40, 40];
+    pub const SCROLL_THUMB: [u32; 2] = [38, 152];
+    pub const FRAME: [u32; 2] = [1536, 1024];
+    pub const FLOURISH: [u32; 2] = [384, 32];
+    pub const WORDMARK: [u32; 2] = [1456, 124];
+    pub const DISCOVER: [u32; 2] = [1672, 941];
+    pub const BOOK: [u32; 2] = [1536, 1024];
+}
+
+impl SkinTextures {
+    pub fn steel(&self) -> &TextureHandle {
+        &self.steel
+    }
+    pub fn crimson(&self) -> &TextureHandle {
+        &self.crimson
+    }
+    pub fn slim(&self) -> &TextureHandle {
+        &self.slim
+    }
+    pub fn update(&self) -> &TextureHandle {
+        &self.update
+    }
+    pub fn inset(&self) -> &TextureHandle {
+        &self.inset
+    }
+    pub fn tab(&self) -> &TextureHandle {
+        &self.tab
+    }
+    pub fn active_tab(&self) -> &TextureHandle {
+        &self.active_tab
+    }
+    pub fn panel(&self) -> &TextureHandle {
+        &self.panel
+    }
+    pub fn dialog(&self) -> &TextureHandle {
+        &self.dialog
+    }
+    pub fn table_head(&self) -> &TextureHandle {
+        &self.table_head
+    }
+    pub fn scroll_thumb(&self) -> &TextureHandle {
+        &self.scroll_thumb
+    }
+    pub fn frame(&self) -> &TextureHandle {
+        &self.frame
+    }
+    pub fn wordmark(&self) -> &TextureHandle {
+        &self.wordmark
+    }
+    pub fn flourish(&self) -> &TextureHandle {
+        &self.flourish
+    }
+    pub fn discover(&self) -> &TextureHandle {
+        &self.discover
+    }
+    pub fn book(&self) -> &TextureHandle {
+        &self.book
+    }
+
+    /// Paint an `icons.png` tile (painted category/tab art).
+    pub fn paint_icon(&self, painter: &egui::Painter, rect: Rect, name: &str, tint: Color32) {
+        if rect.area() <= 0.0 {
+            return;
+        }
+        let uv = atlas::uv(atlas::icon_rect(name), atlas::ICONS_PX);
+        painter.image(self.icons.id(), rect, uv, tint);
+    }
+
+    /// Paint a `marks.png` glyph, tinted to the semantic foreground color.
+    pub fn paint_mark(&self, painter: &egui::Painter, rect: Rect, name: &str, tint: Color32) {
+        if rect.area() <= 0.0 {
+            return;
+        }
+        let uv = atlas::uv(atlas::mark_rect(name), atlas::MARKS_PX);
+        painter.image(self.marks.id(), rect, uv, tint);
+    }
+
+    /// One checkbox square (box / checked / some), scaled as a square.
+    pub fn paint_check_state(&self, painter: &egui::Painter, rect: Rect, state: CheckState) {
+        let tex = match state {
+            CheckState::Off => &self.box_idle,
+            CheckState::On => &self.box_checked,
+            CheckState::Some => &self.box_some,
+        };
+        painter.image(
+            tex.id(),
+            rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    /// Paint the whole-client background: the steel rails and leather field
+    /// from `frame.png`, nine-sliced with the corner/crest art held at a
+    /// fixed footprint (the rails and the leather stretch; the gryphons
+    /// never stretch into the controls - the guide's rule).
+    pub fn paint_background(&self, painter: &egui::Painter, rect: Rect) {
+        if rect.area() <= 0.0 {
+            return;
+        }
+        // Corner zone: the gryphon + knot art in source px.
+        let art_w = 340.0f32;
+        let art_h = 290.0f32;
+        // The mockups draw the art at a fixed ~42% of its source px; wide
+        // or tall windows keep that footprint, tiny windows shrink it so the
+        // zones never overlap (clamp caps to half the destination).
+        let s = (rect.width() / 1440.0)
+            .min(rect.height() / 1040.0)
+            .clamp(0.30, 0.44);
+        let cap_x = (art_w * s).min(rect.width() / 2.0);
+        let cap_y = (art_h * s).min(rect.height() / 2.0);
+        let (iw, ih) = (px::FRAME[0] as f32, px::FRAME[1] as f32);
+        let us = [0.0, art_w / iw, 1.0 - art_w / iw, 1.0];
+        let vs = [0.0, art_h / ih, 1.0 - (art_h * 0.98) / ih, 1.0];
+        let xs = [
+            rect.min.x,
+            rect.min.x + cap_x,
+            rect.max.x - cap_x,
+            rect.max.x,
+        ];
+        let ys = [
+            rect.min.y,
+            rect.min.y + cap_y,
+            rect.max.y - cap_y,
+            rect.max.y,
+        ];
+        let id = self.frame.id();
+        for i in 0..3 {
+            for j in 0..3 {
+                let (x0, y0) = (xs[i].min(xs[i + 1]), ys[j].min(ys[j + 1]));
+                let (x1, y1) = (xs[i + 1].max(x0), ys[j + 1].max(y0));
+                if x1 - x0 <= 0.0 || y1 - y0 <= 0.0 {
+                    continue;
+                }
+                let r = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+                // the middle cell samples a CLEAN leather patch (not the
+                // image center: the watermark crest lives there).
+                let uv = if i == 1 && j == 1 {
+                    Rect::from_min_max(
+                        Pos2::new(120.0 / iw, 320.0 / ih),
+                        Pos2::new(540.0 / iw, 650.0 / ih),
+                    )
+                } else {
+                    Rect::from_min_max(Pos2::new(us[i], vs[j]), Pos2::new(us[i + 1], vs[j + 1]))
+                };
+                painter.image(id, r, uv, Color32::WHITE);
+            }
+        }
+        // The winged sapphire crest: fixed footprint, centered on the top
+        // rail (the nine-slice top edge already stretched the rail texture;
+        // the crest is painted back over it, un-stretched).
+        let crest_w = 300.0 * s * 1.6;
+        let crest_h = 96.0 * s * 1.6;
+        let cx = rect.center().x;
+        let crest = Rect::from_center_size(
+            Pos2::new(cx, rect.min.y + crest_h / 2.0),
+            Vec2::new(crest_w, crest_h),
+        );
+        painter.image(
+            id,
+            crest,
+            Rect::from_min_max(
+                Pos2::new((iw / 2.0 - 170.0) / iw, 0.0),
+                Pos2::new((iw / 2.0 + 170.0) / iw, 104.0 / ih),
+            ),
+            Color32::WHITE,
+        );
+    }
+}
+
+/// The checkbox states of the atlas's three squares.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CheckState {
+    Off,
+    On,
+    Some,
+}
+
+/// The skin's semantic palette (the guide's colors, named).
+pub mod ink {
+    use egui::Color32;
+    /// #FFDC73 - heading gold
+    pub const GOLD: Color32 = Color32::from_rgb(0xFF, 0xDC, 0x73);
+    /// #FFF1AD - focus / active label
+    pub const FOCUS: Color32 = Color32::from_rgb(0xFF, 0xF1, 0xAD);
+    /// #FAF3E6 - body ivory
+    pub const IVORY: Color32 = Color32::from_rgb(0xFA, 0xF3, 0xE6);
+    /// #DCD8C8 - secondary value
+    pub const VALUE: Color32 = Color32::from_rgb(0xDC, 0xD8, 0xC8);
+    /// #B2AEAA - folder text
+    pub const FOLDER: Color32 = Color32::from_rgb(0xB2, 0xAE, 0xAA);
+    /// #C9B991 - provider / time
+    pub const PROVIDER: Color32 = Color32::from_rgb(0xC9, 0xB9, 0x91);
+    /// #71EF85 - update + arrow
+    pub const UPDATE: Color32 = Color32::from_rgb(0x71, 0xEF, 0x85);
+    /// #FFB19A - remove action
+    pub const REMOVE: Color32 = Color32::from_rgb(0xFF, 0xB1, 0x9A);
+    /// #121517 - odd row
+    pub const ROW_ODD: Color32 = Color32::from_rgb(0x12, 0x15, 0x17);
+    /// #1E2123 - even row
+    pub const ROW_EVEN: Color32 = Color32::from_rgb(0x1E, 0x21, 0x23);
+    /// #504022 - selected gradient, left
+    pub const SEL_LEFT: Color32 = Color32::from_rgb(0x50, 0x40, 0x22);
+    /// #302916 - selected gradient, right
+    pub const SEL_RIGHT: Color32 = Color32::from_rgb(0x30, 0x29, 0x16);
+    /// #0C1015 - log surface
+    pub const LOG: Color32 = Color32::from_rgb(0x0C, 0x10, 0x15);
+    /// #C7AF78 - log timestamp
+    pub const TIMESTAMP: Color32 = Color32::from_rgb(0xC7, 0xAF, 0x78);
+    /// #422611 - parchment ink
+    pub const PARCH_INK: Color32 = Color32::from_rgb(0x42, 0x26, 0x11);
+    /// #7A2C15 - parchment heading
+    pub const PARCH_HEAD: Color32 = Color32::from_rgb(0x7A, 0x2C, 0x15);
+    /// the deep navy behind the focus outline gap
+    pub const OUTLINE_GAP: Color32 = Color32::from_rgb(0x0A, 0x0D, 0x10);
+}
+
+/// The skin's named font families (registered into egui by [`font::install`]).
+pub mod font {
+    use super::art;
+    use egui::{FontDefinitions, FontFamily, FontId};
+
+    pub const ECZAR: &str = "eczar-bold";
+    pub const LORA: &str = "lora";
+    pub const LORA_BOLD: &str = "lora-bold";
+    pub const LATO: &str = "lato";
+    pub const LATO_BOLD: &str = "lato-bold";
+    pub const MONO: &str = "dm-mono";
+
+    /// The guide's type scale (logical points).
+    pub const GROUP_HEADING_PT: f32 = 24.0; // Eczar Bold 22-27
+    pub const PARCH_HEADING_PT: f32 = 34.0; // Eczar Bold 33-36 (Help)
+    pub const TAB_PT: f32 = 19.0; // Lora Bold
+    pub const ACTION_PT: f32 = 16.0; // Lora Bold 15-17 (buttons, headers)
+    pub const HELP_BODY_PT: f32 = 17.0; // Lora Regular
+    pub const NAME_PT: f32 = 17.5; // Lato Bold
+    pub const VALUE_PT: f32 = 15.5; // Lato Regular 15-16
+    pub const FOLDER_PT: f32 = 14.0; // Lato Regular 14
+    pub const ROW_ACTION_PT: f32 = 14.0; // Lato Bold 14
+    pub const LOG_PT: f32 = 16.5; // DM Mono
+    pub const MODAL_PATH_PT: f32 = 14.5; // DM Mono
+
+    fn family(name: &'static str) -> FontFamily {
+        FontFamily::Name(name.into())
+    }
+
+    pub fn group_heading() -> FontId {
+        FontId::new(GROUP_HEADING_PT, family(ECZAR))
+    }
+    pub fn parch_heading() -> FontId {
+        FontId::new(PARCH_HEADING_PT, family(ECZAR))
+    }
+    pub fn tab() -> FontId {
+        FontId::new(TAB_PT, family(LORA_BOLD))
+    }
+    pub fn action() -> FontId {
+        FontId::new(ACTION_PT, family(LORA_BOLD))
+    }
+    pub fn help_body() -> FontId {
+        FontId::new(HELP_BODY_PT, family(LORA))
+    }
+    pub fn addon_name() -> FontId {
+        FontId::new(NAME_PT, family(LATO_BOLD))
+    }
+    pub fn value() -> FontId {
+        FontId::new(VALUE_PT, family(LATO))
+    }
+    pub fn folder() -> FontId {
+        FontId::new(FOLDER_PT, family(LATO))
+    }
+    pub fn row_action() -> FontId {
+        FontId::new(ROW_ACTION_PT, family(LATO_BOLD))
+    }
+    pub fn log() -> FontId {
+        FontId::new(LOG_PT, family(MONO))
+    }
+    pub fn modal_path() -> FontId {
+        FontId::new(MODAL_PATH_PT, family(MONO))
+    }
+
+    /// Register the four redistributed families (named families for the
+    /// explicit sites; Lato also leads the Proportional fallback chain and
+    /// DM Mono leads Monospace - the OS faces stay behind them for any
+    /// missing glyph, per the guide's fallback rule).
+    pub fn install(defs: &mut FontDefinitions) {
+        let data = |b: &'static [u8]| std::sync::Arc::new(egui::FontData::from_static(b));
+        defs.font_data.insert(ECZAR.into(), data(art::FONT_ECZAR));
+        defs.font_data.insert(LORA.into(), data(art::FONT_LORA));
+        defs.font_data
+            .insert(LORA_BOLD.into(), data(art::FONT_LORA_BOLD));
+        defs.font_data.insert(LATO.into(), data(art::FONT_LATO));
+        defs.font_data
+            .insert(LATO_BOLD.into(), data(art::FONT_LATO_BOLD));
+        defs.font_data.insert(MONO.into(), data(art::FONT_DMMONO));
+        for (name, faces) in [
+            (ECZAR, vec![ECZAR]),
+            (LORA, vec![LORA]),
+            (LORA_BOLD, vec![LORA_BOLD]),
+            (LATO, vec![LATO]),
+            (LATO_BOLD, vec![LATO_BOLD]),
+            (MONO, vec![MONO]),
+        ] {
+            defs.families.insert(
+                FontFamily::Name(name.into()),
+                faces.iter().map(|f| f.to_string()).collect(),
+            );
+        }
+        if let Some(fam) = defs.families.get_mut(&FontFamily::Proportional) {
+            fam.insert(0, LATO.to_string());
+        }
+        if let Some(fam) = defs.families.get_mut(&FontFamily::Monospace) {
+            fam.insert(0, MONO.to_string());
+        }
+    }
+}
+
+/// The skin geometry tokens (logical points at 100%; the guide's landmarks).
+pub mod geom {
+    /// the 1440-wide wordmark box (728 x 62 with intentional transparent margins)
+    pub const WORDMARK_W: f32 = 728.0;
+    pub const WORDMARK_H: f32 = 62.0;
+    /// title center at 8.4% of the client height (01: 87/1040, 08: 46/540)
+    pub const TITLE_Y_FRAC: f32 = 0.0845;
+    /// the tab strip's top at 12.1% of the client height (01: 126/1040, 08: 67/540)
+    pub const TAB_TOP_FRAC: f32 = 0.121;
+    pub const TAB_H: f32 = 48.0;
+    pub const TAB_H_COMPACT: f32 = 33.0;
+    pub const TAB_ICON: f32 = 34.0;
+    pub const TAB_ICON_COMPACT: f32 = 24.0;
+    pub const TAB_GAP: f32 = 5.0;
+    /// the content column margins (01: x 50 of 1440, 08: x 28 of 820)
+    pub const CONTENT_MARGIN: f32 = 50.0;
+    pub const CONTENT_MARGIN_COMPACT: f32 = 28.0;
+    /// the edition selector (01: 238 x 44)
+    pub const SELECTOR_W: f32 = 238.0;
+    pub const SELECTOR_H: f32 = 44.0;
+    pub const SELECTOR_H_COMPACT: f32 = 34.0;
+}
+
+/// A control's skin state, resolved from an egui Response + enabled flag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct State {
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+    pub disabled: bool,
+}
+
+impl State {
+    pub fn of(resp: &egui::Response, enabled: bool) -> Self {
+        Self {
+            hovered: enabled && resp.hovered(),
+            pressed: enabled && resp.is_pointer_button_down_on(),
+            focused: enabled && resp.has_focus(),
+            disabled: !enabled,
+        }
+    }
+
+    /// The texture tint for the state: resting full, hover keeps the face
+    /// (the rim highlight is painted on top), press darkens the center,
+    /// disabled mutes the face while the label stays legible.
+    pub fn tint(&self) -> Color32 {
+        if self.disabled {
+            Color32::from_rgb(150, 150, 150)
+        } else if self.pressed {
+            Color32::from_rgb(208, 208, 208)
+        } else {
+            Color32::WHITE
+        }
+    }
+}
+
+/// Paint the focus treatment: a 2 pt pale-gold outline with a 1 pt dark gap
+/// (the guide), drawn around the control's rect.
+pub fn paint_focus_ring(painter: &egui::Painter, rect: Rect, stroke: f32) {
+    let gap = egui::Stroke::new(1.0 + stroke * 0.5, ink::OUTLINE_GAP);
+    let ring = egui::Stroke::new(stroke, ink::FOCUS);
+    painter.rect_stroke(rect.shrink(0.5), 0.0, gap, egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        rect.shrink(0.5 + 1.0 + stroke * 0.25),
+        0.0,
+        ring,
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// The hover rim highlight painted on top of a nine-sliced control.
+pub fn paint_hover_rim(painter: &egui::Painter, rect: Rect) {
+    painter.rect_stroke(
+        rect.shrink(1.0),
+        0.0,
+        egui::Stroke::new(1.0, Color32::from_rgba_premultiplied(255, 241, 173, 110)),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// The window-size class driving the compact geometry switches.
+pub fn compact(width_pt: f32) -> bool {
+    width_pt < 1100.0
+}

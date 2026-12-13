@@ -2918,6 +2918,13 @@ impl AppGui {
         // screen-reader layer (a SENSIBLE MINIMUM: labeled widgets, not a full
         // AT UX audit; limits documented in tabs.rs row_a11y_text + docs).
         let tip = |label: &str, n: u8| format!("{label}  -  Alt+{n} ({MOD_KEY}+Tab cycles tabs)");
+        if ui.visuals().dark_mode {
+            // ARC-124: the skinned strip (the same SelectableLabel widgets,
+            // same order = same ids, same a11y names; the texture is painted
+            // behind them on the shared background layer).
+            self.skin_tab_bar(ui, &badge, &tip);
+            return;
+        }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Addons, Tab::Addons.label())
                 .on_hover_text(tip(Tab::Addons.label(), 1));
@@ -2941,6 +2948,205 @@ impl AppGui {
             ui.selectable_value(&mut self.tab, Tab::Help, Tab::Help.label())
                 .on_hover_text(tip(Tab::Help.label(), 5));
         });
+    }
+
+    /// ARC-124: the skinned tab strip. The SAME real widgets (one
+    /// `selectable_value` call per tab, same order = same stable ids, same
+    /// keyboard focus + selection behavior, same accessible names); the tab
+    /// art is painted into the background layer (inserted before the panel
+    /// content's layer this frame, so it always sits behind the labels and
+    /// the hover/focus overlays).
+    fn skin_tab_bar(&mut self, ui: &mut egui::Ui, badge: &str, tip: &dyn Fn(&str, u8) -> String) {
+        use crate::skin;
+        let scale = self.cfg.ui.scale;
+        let tex = skin::textures(ui.ctx());
+        let win_w = self
+            .window_size
+            .map_or(self.cfg.ui.window_w, |w| w.x.max(self.cfg.ui.window_w));
+        let compact = crate::skin::compact(win_w);
+        let h = tabs::row_height_at(
+            if compact {
+                crate::skin::geom::TAB_H_COMPACT
+            } else {
+                crate::skin::geom::TAB_H
+            },
+            scale,
+        );
+        let icon_sz = tabs::row_height_at(
+            if compact {
+                crate::skin::geom::TAB_ICON_COMPACT
+            } else {
+                crate::skin::geom::TAB_ICON
+            },
+            scale,
+        );
+        let font = crate::skin::font::tab();
+        let labels = [
+            (Tab::Addons, Tab::Addons.label(), "backpack"),
+            (Tab::Discover, Tab::Discover.label(), "compass"),
+            (Tab::Settings, badge, "gear"),
+            (Tab::Log, Tab::Log.label(), "quill"),
+            (Tab::Help, Tab::Help.label(), "book"),
+        ];
+        // the tips: the settings badge reason rides the accelerator tip only
+        // when a badge is shown (AFUI-22: one format - same as the classic path)
+        let base_settings = tip(Tab::Settings.label(), 3);
+        let tips: [String; 5] = [
+            tip(Tab::Addons.label(), 1),
+            tip(Tab::Discover.label(), 2),
+            if badge == "Settings" {
+                base_settings.clone()
+            } else {
+                crate::design::tip(
+                    &base_settings,
+                    "app update / restart-pending notes live here",
+                )
+            },
+            tip(Tab::Log.label(), 4),
+            tip(Tab::Help.label(), 5),
+        ];
+        ui.horizontal(|ui| {
+            // strip the widget's own chrome so only the skin face shows;
+            // the label text keeps its accessible name
+            let v = ui.visuals_mut();
+            for cls in [
+                &mut v.widgets.inactive,
+                &mut v.widgets.hovered,
+                &mut v.widgets.active,
+                &mut v.widgets.noninteractive,
+            ] {
+                cls.bg_fill = egui::Color32::TRANSPARENT;
+                cls.bg_stroke = egui::Stroke::NONE;
+            }
+            for (i, (tab, label, icon)) in labels.iter().enumerate() {
+                let checked = self.tab == *tab;
+                // the Lora Bold tab face at the guide's size, scaled by the
+                // user zoom like the measured control heights
+                let font_i = egui::FontId {
+                    size: font.size * scale,
+                    ..font.clone()
+                };
+                let text_w = ui
+                    .fonts_mut(|f| {
+                        f.layout_no_wrap(label.to_string(), font_i.clone(), egui::Color32::WHITE)
+                    })
+                    .size()
+                    .x;
+                // the icon zone (margin + slot + gap). The button centers
+                // its galley, so the tab's width keeps that centered text
+                // clear of the icon: w = text + 2 x the zone.
+                let pad = tabs::row_height_at(12.0, scale);
+                let zone = pad + icon_sz + tabs::row_height_at(10.0, scale);
+                let w = text_w + 2.0 * zone;
+                let mut rect = ui.available_rect_before_wrap();
+                rect.max = rect.min + egui::vec2(w, h);
+                // the skin face + painted icon first (insertion order = z):
+                // active-tab for the current tab, the resting tab otherwise
+                let (part, pcuts) = if checked {
+                    (tex.active_tab(), crate::skin::cuts::ACTIVE_TAB)
+                } else {
+                    (tex.tab(), crate::skin::cuts::TAB)
+                };
+                skin::paint_nine(
+                    ui.painter(),
+                    part,
+                    crate::skin::px::TAB,
+                    pcuts,
+                    rect,
+                    egui::Color32::WHITE,
+                );
+                let slot = egui::Rect::from_min_size(
+                    egui::pos2(rect.min.x + pad, rect.center().y - icon_sz / 2.0),
+                    egui::vec2(icon_sz, icon_sz),
+                );
+                tex.paint_icon(ui.painter(), slot, icon, egui::Color32::WHITE);
+                // the slot frame: black keyline + brass bevel (the guide's
+                // painted-icon recipe, as strokes)
+                ui.painter().rect_stroke(
+                    slot.expand(0.5),
+                    2.0,
+                    egui::Stroke::new(1.0, egui::Color32::BLACK),
+                    egui::StrokeKind::Outside,
+                );
+                // the real widget: the same selectable-button the classic
+                // path's `selectable_value` adds, transparent face (the
+                // texture IS the face), full-tab rect hit area
+                let resp = ui.put(
+                    rect,
+                    egui::Button::selectable(
+                        checked,
+                        egui::RichText::new(label.to_string())
+                            .font(font_i)
+                            .color(if checked {
+                                skin::ink::FOCUS
+                            } else {
+                                skin::ink::IVORY
+                            }),
+                    )
+                    .frame(false)
+                    .min_size(egui::vec2(w, h)),
+                );
+                resp.clone().on_hover_text(tips[i].clone());
+                if resp.clicked() && !checked {
+                    self.tab = *tab;
+                }
+                // state feedback on top: hover brightens the rim, press
+                // darkens, focus gets the pale-gold ring
+                if resp.has_focus() {
+                    skin::paint_focus_ring(ui.painter(), rect.expand(1.0), 2.0);
+                }
+                if resp.hovered() {
+                    skin::paint_hover_rim(ui.painter(), rect);
+                }
+                if resp.is_pointer_button_down_on() {
+                    ui.painter().rect_stroke(
+                        rect.shrink(3.0),
+                        2.0,
+                        egui::Stroke::new(2.0, egui::Color32::from_black_alpha(120)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if i + 1 < labels.len() {
+                    ui.add_space(crate::skin::geom::TAB_GAP * scale);
+                }
+            }
+        });
+    }
+
+    /// ARC-124: the vanilla skin backdrop (Dark only; Light keeps the
+    /// classic chrome). Painted on the root background layer BEFORE the
+    /// panels, so the rails/gryphons/leather sit behind the real egui
+    /// widgets (shapes within one `Order` paint in insertion order).
+    /// Returns whether the skin is on (the callers then make the panel
+    /// fills transparent, keeping the exact margins).
+    pub fn paint_vanilla_backdrop(&mut self, ui: &mut egui::Ui) -> bool {
+        if !ui.visuals().dark_mode {
+            return false;
+        }
+        let screen = ui.available_rect_before_wrap();
+        let tex = crate::skin::textures(ui.ctx());
+        let bg = ui.ctx().layer_painter(egui::LayerId::background());
+        tex.paint_background(&bg, screen);
+        // the wordmark: centered under the sapphire crest (the guide's
+        // 728 x 62 box at (w/2, 8.4% of the client height); the
+        // transparent margins in the art are part of the box).
+        let box_w = (crate::skin::geom::WORDMARK_W * (screen.width() / 1440.0).max(0.52))
+            .min(screen.width() * 0.6);
+        let box_h = box_w * crate::skin::geom::WORDMARK_H / crate::skin::geom::WORDMARK_W;
+        let wm = egui::Rect::from_center_size(
+            egui::pos2(
+                screen.center().x,
+                screen.min.y + screen.height() * crate::skin::geom::TITLE_Y_FRAC,
+            ),
+            egui::vec2(box_w, box_h),
+        );
+        bg.image(
+            tex.wordmark().id(),
+            wm,
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+        true
     }
 
     pub fn render_tab(&mut self, ui: &mut egui::Ui) {
@@ -4259,6 +4465,10 @@ impl eframe::App for AppGui {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // ARC-124: the vanilla skin backdrop (Dark only; Light keeps the
+        // classic chrome), painted on the root background layer BEFORE the
+        // panels so the rails/gryphons/leather sit behind the real widgets.
+        let skin = self.paint_vanilla_backdrop(ui);
         self.zoom_shortcuts(&ui.ctx().clone());
         // AF-P3-b spec 1: global accelerators, once per frame like the zoom keys
         self.accelerators(&ui.ctx().clone());
@@ -4305,25 +4515,64 @@ impl eframe::App for AppGui {
                 });
             });
         }
-        egui::Panel::top("top").show(ui, |ui| {
-            // AF-PR4 (item 1): ONE header row. The round-3 shape kept the
-            // app-wide cluster (phase + Stop, flavor/offline) in its own
-            // band above the tab strip; idle, that band is mostly empty —
-            // "at the top where the toolbar used to is now blank empty
-            // space". The tab strip is now the top row and carries the
-            // cluster at its right; content flows up on every tab.
-            ui.horizontal(|ui| {
-                self.tab_bar(ui);
-                ui.add_space(12.0);
-                self.top_bar(ui);
+        // ARC-124: with the backdrop up, the panel fills go transparent
+        // (the margins are kept exactly, so the layout math is untouched).
+        let panel_frame = |f: egui::Frame| {
+            if skin {
+                egui::Frame {
+                    fill: egui::Color32::TRANSPARENT,
+                    ..f
+                }
+            } else {
+                f
+            }
+        };
+        let client_h = ui.available_rect_before_wrap().height();
+        let top_band = if skin {
+            client_h * crate::skin::geom::TAB_TOP_FRAC - tabs::row_height_at(2.0, self.cfg.ui.scale)
+        } else {
+            0.0
+        };
+        let top_frame = egui::Frame {
+            outer_margin: egui::Margin {
+                top: top_band.max(0.0) as i8,
+                ..Default::default()
+            },
+            ..egui::Frame::side_top_panel(ui.style())
+        };
+        egui::Panel::top("top")
+            .frame(panel_frame(top_frame))
+            .show(ui, |ui| {
+                // AF-PR4 (item 1): ONE header row. The round-3 shape kept the
+                // app-wide cluster (phase + Stop, flavor/offline) in its own
+                // band above the tab strip; idle, that band is mostly empty —
+                // "at the top where the toolbar used to is now blank empty
+                // space". The tab strip is now the top row and carries the
+                // cluster at its right; content flows up on every tab.
+                ui.horizontal(|ui| {
+                    self.tab_bar(ui);
+                    ui.add_space(12.0);
+                    self.top_bar(ui);
+                });
             });
-        });
-        egui::Panel::bottom("status").show(ui, |ui| {
-            self.status_bar(ui);
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.render_tab(ui);
-        });
+        let foot_band = if skin { client_h * 0.027 } else { 0.0 };
+        let bottom_frame = egui::Frame {
+            outer_margin: egui::Margin {
+                bottom: foot_band.max(0.0) as i8,
+                ..Default::default()
+            },
+            ..egui::Frame::side_top_panel(ui.style())
+        };
+        egui::Panel::bottom("status")
+            .frame(panel_frame(bottom_frame))
+            .show(ui, |ui| {
+                self.status_bar(ui);
+            });
+        egui::CentralPanel::default()
+            .frame(panel_frame(egui::Frame::central_panel(ui.style())))
+            .show(ui, |ui| {
+                self.render_tab(ui);
+            });
         let ctx = ui.ctx().clone();
         self.dialogs(&ctx);
         // AF-UI2-C2 (AFUI-5): Escape clears an active filter - only when

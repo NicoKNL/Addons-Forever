@@ -1,0 +1,556 @@
+//! ARC-124: DEV-ONLY headless snapshot renderer (test module).
+//!
+//! There is no display server in this environment, so the verification
+//! checklist's "capture the running UI" path runs here: the REAL AppGui
+//! paint pass executes through egui's offscreen `run_ui`, the tessellated
+//! triangle output is rasterized in software (textured triangles, the font
+//! atlas, and the skin textures - the same meshes a GL backend draws), and
+//! the result is written as a PNG.
+//!
+//! Gated behind `AF_SNAPSHOT=1` (output dir `AF_SNAPSHOT_DIR`, default
+//! `/tmp/af-snap`): the normal suite stays side-effect free.
+
+use std::collections::HashMap;
+
+use addons_forever_core::store::{AddonState, PendingUpdate};
+use addons_forever_core::types::{Channel, ProviderKind};
+use egui::epaint::{ClippedPrimitive, Mesh, Primitive};
+use egui::{Color32, ColorImage, Pos2, Rect, TextureId, Vec2};
+
+use crate::app::{AppGui, Tab};
+
+// ---------------------------------------------------------------- raster
+
+struct Raster {
+    w: usize,
+    h: usize,
+    buf: Vec<Color32>, // premultiplied
+}
+
+impl Raster {
+    fn new(w: usize, h: usize) -> Self {
+        Self {
+            w,
+            h,
+            buf: vec![Color32::from_rgb(0, 0, 0); w * h],
+        }
+    }
+
+    fn clear(&mut self, c: Color32) {
+        self.buf.iter_mut().for_each(|p| *p = c);
+    }
+
+    fn blend(&mut self, x: usize, y: usize, src: Color32) {
+        let dst = &mut self.buf[y * self.w + x];
+        let ia = (255 - src.a()) as u16;
+        let mix = |s: u8, d: u8| (s as u16 + (d as u16 * ia) / 255).min(255) as u8;
+        *dst = Color32::from_rgba_premultiplied(
+            mix(src.r(), dst.r()),
+            mix(src.g(), dst.g()),
+            mix(src.b(), dst.b()),
+            (src.a() as u16 + (dst.a() as u16 * ia) / 255).min(255) as u8,
+        );
+    }
+
+    /// Premultiplied sample. The font atlas (Managed(0)) carries glyph
+    /// coverage as gray (glow uploads it as the red channel): the coverage
+    /// becomes white ink's alpha there.
+    fn sample(tex: &ColorImage, uv: Pos2, font: bool) -> Color32 {
+        let (w, h) = (tex.size[0] as f32, tex.size[1] as f32);
+        let fx = (uv.x * w).clamp(0.0, (w - 0.5).max(0.0));
+        let fy = (uv.y * h).clamp(0.0, (h - 0.5).max(0.0));
+        let at = |ix: usize, iy: usize| -> Color32 {
+            let p = &tex.pixels[iy * tex.size[0] + ix];
+            if font {
+                // glyph coverage rides the gray value: premultiplied white
+                // at that coverage (an opaque quad would paint black fringes)
+                Color32::from_rgba_premultiplied(p.r(), p.r(), p.r(), p.r())
+            } else {
+                *p
+            }
+        };
+        if tex.size[0] < 2 || tex.size[1] < 2 {
+            return at(fx as usize, fy as usize);
+        }
+        let x0 = fx.floor() as usize;
+        let y0 = fy.floor() as usize;
+        let x1 = (x0 + 1).min(tex.size[0] - 1);
+        let y1 = (y0 + 1).min(tex.size[1] - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let p00 = at(x0, y0);
+        let p10 = at(x1, y0);
+        let p01 = at(x0, y1);
+        let p11 = at(x1, y1);
+        let lerp = |a: u8, b: u8, c: u8, d: u8| -> u8 {
+            let top = a as f32 * (1.0 - tx) + b as f32 * tx;
+            let bot = c as f32 * (1.0 - tx) + d as f32 * tx;
+            (top * (1.0 - ty) + bot * ty) as u8
+        };
+        Color32::from_rgba_premultiplied(
+            lerp(p00.r(), p10.r(), p01.r(), p11.r()),
+            lerp(p00.g(), p10.g(), p01.g(), p11.g()),
+            lerp(p00.b(), p10.b(), p01.b(), p11.b()),
+            lerp(p00.a(), p10.a(), p01.a(), p11.a()),
+        )
+    }
+
+    fn mesh(&mut self, mesh: &Mesh, tex: &ColorImage, clip: Rect, ppp: f32) {
+        let font = mesh.texture_id == TextureId::Managed(0);
+        let cx0 = (clip.min.x * ppp).floor().max(0.0) as usize;
+        let cy0 = (clip.min.y * ppp).floor().max(0.0) as usize;
+        let cx1 = ((clip.max.x * ppp).ceil() as usize).min(self.w.saturating_sub(1));
+        let cy1 = ((clip.max.y * ppp).ceil() as usize).min(self.h.saturating_sub(1));
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let v = [
+                &mesh.vertices[tri[0] as usize],
+                &mesh.vertices[tri[1] as usize],
+                &mesh.vertices[tri[2] as usize],
+            ];
+            let px = [v[0].pos.x * ppp, v[1].pos.x * ppp, v[2].pos.x * ppp];
+            let py = [v[0].pos.y * ppp, v[1].pos.y * ppp, v[2].pos.y * ppp];
+            let area = (px[1] - px[0]) * (py[2] - py[0]) - (px[2] - px[0]) * (py[1] - py[0]);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let min_x = px
+                .iter()
+                .copied()
+                .fold(f32::INFINITY, f32::min)
+                .floor()
+                .max(cx0 as f32) as usize;
+            let max_x = px
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max)
+                .ceil()
+                .min(cx1 as f32) as usize;
+            let min_y = py
+                .iter()
+                .copied()
+                .fold(f32::INFINITY, f32::min)
+                .floor()
+                .max(cy0 as f32) as usize;
+            let max_y = py
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max)
+                .ceil()
+                .min(cy1 as f32) as usize;
+            if min_x > max_x || min_y > max_y {
+                continue;
+            }
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
+                    let fx = x as f32 + 0.5;
+                    let fy = y as f32 + 0.5;
+                    let w0 = ((px[1] - fx) * (py[2] - fy) - (px[2] - fx) * (py[1] - fy)) / area;
+                    let w1 = ((fx - px[0]) * (py[2] - fy) - (fx - px[2]) * (py[0] - fy)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        continue;
+                    }
+                    let u = w0 * v[0].uv.x + w1 * v[1].uv.x + w2 * v[2].uv.x;
+                    let vv = w0 * v[0].uv.y + w1 * v[1].uv.y + w2 * v[2].uv.y;
+                    let ch = |g: fn(&Color32) -> u8| {
+                        (w0 * g(&v[0].color) as f32
+                            + w1 * g(&v[1].color) as f32
+                            + w2 * g(&v[2].color) as f32) as u8
+                    };
+                    let vc = Color32::from_rgba_premultiplied(
+                        ch(Color32::r),
+                        ch(Color32::g),
+                        ch(Color32::b),
+                        ch(Color32::a),
+                    );
+                    let t = Self::sample(tex, Pos2::new(u, vv), font);
+                    let src = Color32::from_rgba_premultiplied(
+                        (vc.r() as u16 * t.r() as u16 / 255) as u8,
+                        (vc.g() as u16 * t.g() as u16 / 255) as u8,
+                        (vc.b() as u16 * t.b() as u16 / 255) as u8,
+                        (vc.a() as u16 * t.a() as u16 / 255) as u8,
+                    );
+                    self.blend(x, y, src);
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- render
+
+/// One offscreen frame of the real shell: `size` in logical points.
+pub fn render(
+    app: &mut AppGui,
+    size: [f32; 2],
+    ppp: f32,
+    dark: bool,
+) -> (usize, usize, Vec<Color32>) {
+    app.window_size = Some(Vec2::new(size[0], size[1]));
+    let ctx = egui::Context::default();
+    crate::setup_style(&ctx);
+    ctx.set_theme(if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
+    // dev-tool only: the capture scale (the pinned production rule - no
+    // forced scale - lives in the app sources, not here)
+    ctx.set_pixels_per_point(ppp);
+
+    fn paint(app: &mut AppGui, ui: &mut egui::Ui) {
+        let skin = app.paint_vanilla_backdrop(ui);
+        let pf = |f: egui::Frame| {
+            if skin {
+                egui::Frame {
+                    fill: Color32::TRANSPARENT,
+                    ..f
+                }
+            } else {
+                f
+            }
+        };
+        let ch = ui.available_rect_before_wrap().height();
+        let top_band = if skin {
+            ch * crate::skin::geom::TAB_TOP_FRAC
+        } else {
+            0.0
+        };
+        let top_frame = egui::Frame {
+            outer_margin: egui::Margin {
+                top: top_band as i8,
+                ..Default::default()
+            },
+            ..egui::Frame::side_top_panel(ui.style())
+        };
+        egui::Panel::top("top").frame(pf(top_frame)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                app.tab_bar(ui);
+                ui.add_space(12.0);
+                app.top_bar(ui);
+            });
+        });
+        let bottom_frame = egui::Frame {
+            outer_margin: egui::Margin {
+                bottom: if skin { (ch * 0.027) as i8 } else { 0 },
+                ..Default::default()
+            },
+            ..egui::Frame::side_top_panel(ui.style())
+        };
+        egui::Panel::bottom("status")
+            .frame(pf(bottom_frame))
+            .show(ui, |ui| {
+                app.status_bar(ui);
+            });
+        egui::CentralPanel::default()
+            .frame(pf(egui::Frame::central_panel(ui.style())))
+            .show(ui, |ui| {
+                app.render_tab(ui);
+            });
+    }
+
+    let input = || egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]))),
+        time: Some(1700000000.0),
+        ..Default::default()
+    };
+    // run until the texture deltas come back clean (the font atlas and the
+    // lazily loaded skin textures settle over a couple of frames)
+    let mut textures: HashMap<TextureId, ColorImage> = HashMap::new();
+    let mut prims: Vec<ClippedPrimitive> = Vec::new();
+    let mut ppp_out = ppp;
+    let mut settled = false;
+    for _ in 0..16 {
+        let mut out = ctx.run_ui(input(), |ui| paint(app, ui));
+        for (id, deltas) in &out.textures_delta.set {
+            for delta in deltas {
+                let img = match &delta.image {
+                    egui::epaint::ImageData::Color(c) => c.as_ref().clone(),
+                };
+                match delta.pos {
+                    Some([px, py]) if textures.contains_key(id) => {
+                        let base = textures.get_mut(id).unwrap();
+                        let bw = base.size[0];
+                        for y in 0..img.size[1] {
+                            let ty = py + y;
+                            if ty >= base.size[1] {
+                                continue;
+                            }
+                            for x in 0..img.size[0] {
+                                let tx = px + x;
+                                if tx >= bw {
+                                    continue;
+                                }
+                                base.pixels[ty * bw + tx] = img.pixels[y * img.size[0] + x];
+                            }
+                        }
+                    }
+                    _ => {
+                        textures.insert(*id, img);
+                    }
+                }
+            }
+        }
+        // one pass's textures + shapes are a pair ONLY when the pass
+        // introduced no texture growth: the atlas can expand between frames
+        // (late glyphs), which reflows UVs and invalidates the older image.
+        settled = out.textures_delta.set.is_empty() && !out.shapes.is_empty();
+        out.textures_delta.clear();
+        prims = ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
+        ppp_out = out.pixels_per_point;
+        if settled {
+            break;
+        }
+    }
+    assert!(settled, "textures never settled - snapshot render is stale");
+    let w = (size[0] * ppp_out).round() as usize;
+    let h = (size[1] * ppp_out).round() as usize;
+    let mut r = Raster::new(w, h);
+    r.clear(ctx.global_style().visuals.panel_fill);
+    let white = ColorImage::from_rgb([1, 1], &[255, 255, 255]);
+    for cp in &prims {
+        if let Primitive::Mesh(m) = &cp.primitive {
+            if m.indices.is_empty() {
+                continue;
+            }
+            let tex = textures.get(&m.texture_id).unwrap_or(&white);
+            r.mesh(m, tex, cp.clip_rect, ppp_out);
+        }
+    }
+    (w, h, r.buf)
+}
+
+/// Write the premultiplied buffer out as a standard (unpremultiplied) PNG.
+fn write_png(path: &str, w: usize, h: usize, premul: &[Color32]) {
+    use png::{Compression, Encoder};
+    let mut raw = Vec::with_capacity(w * h * 4);
+    for p in premul {
+        let (r, g, b, a) = (p.r() as u32, p.g() as u32, p.b() as u32, p.a() as u32);
+        let div = |v: u32| {
+            v.checked_mul(255)
+                .and_then(|x| x.checked_div(a))
+                .unwrap_or(0)
+        };
+        let (rr, gg, bb) = (div(r), div(g), div(b));
+        raw.extend_from_slice(&[rr as u8, gg as u8, bb as u8, a as u8]);
+    }
+    let file = std::fs::File::create(path).expect("snapshot png path");
+    let mut enc = Encoder::new(&file, w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(Compression::Fast);
+    let mut writer = enc.write_header().expect("snapshot png header");
+    writer.write_image_data(&raw).expect("snapshot png data");
+}
+
+// ---------------------------------------------------------------- fixtures
+
+pub fn snap_addon(
+    key: &str,
+    name: &str,
+    folder: &str,
+    v: &str,
+    remote: Option<&str>,
+    size: u64,
+) -> AddonState {
+    AddonState {
+        key: key.into(),
+        provider: ProviderKind::Curse,
+        external_id: key.replace("curse:", ""),
+        name: name.into(),
+        site_url: None,
+        repo_url: None,
+        icon_url: None,
+        folders: vec![folder.into()],
+        fingerprints: vec![],
+        installed_version: Some(v.into()),
+        size_bytes: size,
+        installed_file_id: None,
+        channel: Channel::Stable,
+        auto_update: false,
+        ignored: false,
+        manual: false,
+        cached_remote: remote.map(|_r| addons_forever_core::types::RemoteMeta {
+            provider: ProviderKind::Curse,
+            external_id: key.replace("curse:", ""),
+            name: name.into(),
+            author: Some("Fixture Author".into()),
+            site_url: Some("https://example.invalid".into()),
+            repo_url: None,
+            description: Some("A fixture addon for the visual snapshots.".into()),
+            icon_url: None,
+            downloads: Some(4242),
+            updated_at: None,
+            files: vec![],
+        }),
+        cached_at: None,
+        last_checked: Some(chrono::Utc::now().timestamp() - 900),
+        provider_data: serde_json::Value::Null,
+        pending_update: remote.map(|r| PendingUpdate {
+            file_id: "fixture-file".into(),
+            version: r.into(),
+            prerelease: false,
+        }),
+    }
+}
+
+fn fixture_app(tab: Tab) -> AppGui {
+    let mut app = AppGui::test_view();
+    let rows = vec![
+        snap_addon(
+            "curse:1001",
+            "Dungeon Journal Plus",
+            "DungeonJournalPlus",
+            "1.4.6",
+            None,
+            3_355_443,
+        ),
+        snap_addon(
+            "curse:1002",
+            "Leveling Guide BiS",
+            "LevelingGuideBiS",
+            "1.16.2",
+            Some("1.16.3"),
+            19_400_000,
+        ),
+        snap_addon(
+            "curse:1003",
+            "Quest Pin Tracker",
+            "QuestPinTracker",
+            "1.5.1",
+            None,
+            1_258_291,
+        ),
+        snap_addon(
+            "curse:1004",
+            "Forge Assistant",
+            "ForgeAssistant",
+            "2.11.8",
+            Some("2.12.0"),
+            8_808_039,
+        ),
+        snap_addon(
+            "curse:1005",
+            "Auction Market Mini",
+            "AuctionMarketMini",
+            "2.16.5",
+            Some("2.17.0"),
+            4_718_592,
+        ),
+        snap_addon(
+            "curse:1006",
+            "Layer Swap UI",
+            "LayerSwapUI",
+            "1.14.83",
+            None,
+            1_677_721,
+        ),
+        snap_addon(
+            "curse:1007",
+            "World Map Extras",
+            "WorldMapExtras",
+            "1.60.41",
+            Some("1.60.42-forever"),
+            57_900_000,
+        ),
+        snap_addon(
+            "curse:1008",
+            "Action Bar Pro",
+            "ActionBarPro",
+            "1.60.42",
+            None,
+            4_404_019,
+        ),
+        snap_addon(
+            "curse:1009",
+            "Merchant Helpers",
+            "MerchantHelpers",
+            "0.1.179",
+            None,
+            3_774_873,
+        ),
+        snap_addon(
+            "curse:1010",
+            "Bag Mover",
+            "BagMover",
+            "2.4.2",
+            None,
+            45 * 1024,
+        ),
+        snap_addon(
+            "curse:1011",
+            "Open World Map",
+            "OpenWorldMap",
+            "0.8.18",
+            None,
+            561_900_000,
+        ),
+        snap_addon(
+            "curse:1012",
+            "Raid Timer Lite",
+            "RaidTimerLite",
+            "0.3.0",
+            None,
+            88 * 1024,
+        ),
+    ];
+    app.updates = rows
+        .iter()
+        .filter(|a| a.pending_update.is_some())
+        .map(|a| a.key.clone())
+        .collect();
+    app.updates_set = app.updates.iter().cloned().collect();
+    app.addons = rows;
+    app.last_check = Some(chrono::Utc::now().timestamp() - 900);
+    app.check_clean = true;
+    app.tab = tab;
+    app.logs = std::collections::VecDeque::from_iter(
+        [
+            "Session start (pid 4242, v0.4.0, Linux)",
+            "Startup: 1.60.1 (ptr 16001) from the ini",
+            "Scanned 46 addons in 0.42s (338 KB TOC data)",
+            "Cached latest files for 46 addons",
+            "Checked 46 addons: 11 updates found (14.4 MB to download)",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    app
+}
+
+// ---------------------------------------------------------------- gated capture
+
+fn out_dir() -> String {
+    std::env::var("AF_SNAPSHOT_DIR").unwrap_or_else(|_| "/tmp/af-snap".into())
+}
+
+fn snap(name: &str, tab: Tab, size: [f32; 2], ppp: f32, dark: bool) {
+    std::fs::create_dir_all(out_dir()).ok();
+    let mut app = fixture_app(tab);
+    app.tab = tab;
+    let (w, h, buf) = render(&mut app, size, ppp, dark);
+    let path = format!(
+        "{}/{}-{}x{}-p{}.png",
+        out_dir(),
+        name,
+        size[0] as i32,
+        size[1] as i32,
+        ppp
+    );
+    write_png(&path, w, h, &buf);
+    eprintln!("snapshot: {path}");
+}
+
+#[test]
+fn af124_snapshots() {
+    if std::env::var_os("AF_SNAPSHOT").is_none() {
+        return;
+    }
+    snap("01-my-addons", Tab::Addons, [1440.0, 1040.0], 1.0, true);
+    snap("08-compact", Tab::Addons, [820.0, 540.0], 1.0, true);
+    snap("02-discover", Tab::Discover, [1440.0, 1040.0], 1.0, true);
+    snap("04-settings", Tab::Settings, [1440.0, 1040.0], 1.0, true);
+    snap("05-log", Tab::Log, [1440.0, 1040.0], 1.0, true);
+    snap("06-help", Tab::Help, [1440.0, 1040.0], 1.0, true);
+    snap("01-light", Tab::Addons, [1440.0, 1040.0], 1.0, false);
+}
