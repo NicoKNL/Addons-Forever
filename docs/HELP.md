@@ -14,8 +14,10 @@ small window. No website to visit, no account, nothing to install first.
   Progress shows in the header, and every row reports its own result.
 - Press **Remove** on a row (and confirm) to uninstall that addon.
 
-Your AddOns folder lives next to World of Warcraft, in
-`.../World of Warcraft/_classic_/Interface/AddOns`. If WoW is installed in
+Your AddOns folder lives next to World of Warcraft, in the edition folder
+for the client you picked; for WoW: Forever that is
+`.../World of Warcraft/_forever_/Interface/AddOns` (other editions use their
+own folder, for example `_classic_`). If WoW is installed in
 its usual place, the app finds the folder on its own; on the Settings tab
 you can point it somewhere else.
 

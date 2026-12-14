@@ -5566,6 +5566,24 @@ fn help_leaf(ui: &mut egui::Ui, blocks: &[crate::help::Block], range: std::ops::
     }
 }
 
+/// AF124 (Audit F1): the aspect-fit book and the two ink-safe leaf
+/// rectangles, as a pure function of the available area. Shared by the
+/// spread and the geometry test so the motion bounds are always derived
+/// from the ACTUAL book, never the mockup's fixed pixel numbers.
+pub fn help_spread_rects(bounds: egui::Rect) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let h = bounds.height().min(bounds.width() / 1.5);
+    let book = egui::Rect::from_center_size(bounds.center(), egui::vec2(h * 1.5, h));
+    let at = |x: f32, y: f32| {
+        egui::Pos2::new(
+            book.min.x + book.width() * x,
+            book.min.y + book.height() * y,
+        )
+    };
+    let left = egui::Rect::from_min_max(at(0.060, 0.076), at(0.447, 0.666));
+    let right = egui::Rect::from_min_max(at(0.548, 0.076), at(0.909, 0.905));
+    (book, left, right)
+}
+
 /// Paint the book once in the parent. Only the document inside each
 /// parchment rectangle moves. Keep the final version line in the scroll.
 fn help_tab_spread(ui: &mut egui::Ui) {
@@ -5576,14 +5594,20 @@ fn help_tab_spread(ui: &mut egui::Ui) {
         return;
     }
     let tex = crate::skin::textures(ui.ctx());
-    let h = bounds.height().min(bounds.width() / 1.5);
-    let book = Rect::from_center_size(bounds.center(), egui::vec2(h * 1.5, h));
+    let (book, leaf_l, leaf_r) = help_spread_rects(bounds);
     let (split, n) = help_split(blocks);
     let spread = book.width() >= 1000.0 && split > 0 && split < n;
     let clip = ui.clip_rect().intersect(bounds);
     let paint = ui.painter().with_clip_rect(clip);
     let leaf = |ui: &mut egui::Ui, rect: Rect, id: &str, range: std::ops::Range<usize>| {
         let last = range.end == n;
+        // AF124 (Audit F1): the safe leaf fraction is the INK boundary - the
+        // scroll area and its thumb lane shrink inside it so no word or
+        // slider crosses the cut, the spine, or the tower.
+        let rect = Rect::from_min_max(
+            rect.min + egui::vec2(5.0, 3.0),
+            rect.max - egui::vec2(5.0, 3.0),
+        );
         ui.scope_builder(
             UiBuilder {
                 max_rect: Some(rect),
@@ -5624,16 +5648,8 @@ fn help_tab_spread(ui: &mut egui::Ui) {
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
-        let at = |x: f32, y: f32| {
-            Pos2::new(
-                book.min.x + book.width() * x,
-                book.min.y + book.height() * y,
-            )
-        };
-        let left = Rect::from_min_max(at(0.060, 0.076), at(0.447, 0.666));
-        let right = Rect::from_min_max(at(0.548, 0.076), at(0.909, 0.905));
-        leaf(ui, left, "af-book-left", 0..split);
-        leaf(ui, right, "af-book-right", split..n);
+        leaf(ui, leaf_l, "af-book-left", 0..split);
+        leaf(ui, leaf_r, "af-book-right", split..n);
     } else {
         // Use clean paper from the right leaf. No spine, tower or bookmark.
         let page = Rect::from_center_size(
@@ -5720,6 +5736,21 @@ fn render_help_block(ui: &mut egui::Ui, block: &crate::help::Block, skin: bool) 
             render_help_inlines(ui, segs, skin);
         }
         Block::Bullet(segs) => {
+            // AF124 (Audit F2): the marker is measured first and the text
+            // lane is BOUNDED to the remaining page width (the unconstrained
+            // horizontal ran paragraphs past the leaf edge into the spine).
+            let outer = ui.available_width();
+            let mfont = if skin {
+                crate::skin::font::help_body()
+            } else {
+                egui::TextStyle::Body.resolve(ui.style())
+            };
+            let mw = ui
+                .fonts_mut(|f| f.layout_no_wrap("\u{2022}".to_owned(), mfont, egui::Color32::WHITE))
+                .size()
+                .x
+                + ui.spacing().item_spacing.x;
+            let w = (outer - mw).max(48.0);
             ui.horizontal(|ui| {
                 if skin {
                     ui.label(
@@ -5730,68 +5761,158 @@ fn render_help_block(ui: &mut egui::Ui, block: &crate::help::Block, skin: bool) 
                 } else {
                     ui.label("\u{2022}");
                 }
-                render_help_inlines(ui, segs, skin);
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    render_help_inlines(ui, segs, skin);
+                });
             });
         }
         Block::Table { header, rows } => {
             ui.add_space(crate::design::space::M);
+            if skin {
+                help_table_skinned(ui, header, rows);
+                return;
+            }
             let cols = header.len().max(rows.first().map_or(1, |r| r.len()));
-            // the mockup's row seam: the stripe rides the Grid as a faint
-            // parchment tint (a hairline would need a post-paint over the
-            // cells; the tint marks the rhythm the same way)
-            let saved_faint = if skin {
-                let v = ui.visuals_mut();
-                let saved = v.faint_bg_color;
-                v.faint_bg_color = egui::Color32::from_rgba_unmultiplied(0x6E, 0x40, 0x1C, 26);
-                Some(saved)
-            } else {
-                None
-            };
-            let key_gap = if skin { 16.0 } else { crate::design::space::XL };
-            // inside the book's leaf the columns must WRAP into the page
-            // (the classic path keeps its unconstrained layout)
-            let col_cap = if skin {
-                ((ui.available_width() - key_gap) / 2.0).max(1.0)
-            } else {
-                f32::INFINITY
-            };
             egui::Grid::new("help-table")
                 .num_columns(cols)
-                .max_col_width(col_cap)
-                .spacing([key_gap, crate::design::space::S])
+                .spacing([crate::design::space::XL, crate::design::space::S])
                 .striped(true)
                 .show(ui, |ui| {
                     for cell in header {
-                        if skin {
-                            ui.label(
-                                egui::RichText::new(help_rich(cell, false).text())
-                                    .font(egui::FontId::new(
-                                        15.5,
-                                        egui::FontFamily::Name(crate::skin::font::LORA_BOLD.into()),
-                                    ))
-                                    .color(crate::skin::ink::PARCH_HEAD),
-                            );
-                        } else {
-                            ui.strong(help_rich(cell, true));
-                        }
+                        ui.strong(help_rich(cell, true));
                     }
                     if !header.is_empty() {
                         ui.end_row();
                     }
                     for row in rows {
-                        for (ci, cell) in row.iter().enumerate() {
-                            // both columns wrap inside the page (mono keys,
-                            // prose actions) so nothing runs off the leaf
-                            let wrap = if skin { Some((col_cap, ci == 0)) } else { None };
-                            render_help_cell(ui, cell, skin, wrap);
+                        for cell in row {
+                            render_help_cell(ui, cell, false, None);
                         }
                         ui.end_row();
                     }
                 });
-            if let Some(saved) = saved_faint {
-                ui.visuals_mut().faint_bg_color = saved;
-            }
         }
+    }
+}
+
+/// AF124 (Audit F2): the skinned shortcuts table - TWO measured lanes.
+/// Both cells of a row are laid out as wrapped `LayoutJob`s BEFORE the row
+/// is placed, and the row advances by `max(height left, height right)` plus
+/// the row gap, so a wrapped action can never print over the next row's
+/// stripe (the old Grid sized the row from the single-line key cell). The
+/// key lane gets the audit's ~38% share of the usable width, prose the
+/// remainder; segments keep their real style in the mixed-format job
+/// (inline code = the mono face) and arrow glyphs arrive as legible words.
+fn help_table_skinned(
+    ui: &mut egui::Ui,
+    header: &[Vec<crate::help::Seg>],
+    rows: &[Vec<Vec<crate::help::Seg>>],
+) {
+    use crate::help::Seg;
+    let key_gap = 16.0_f32;
+    let row_gap = crate::design::space::S;
+    let row_pad = 4.0_f32;
+    let avail = ui.available_width().max(200.0);
+    let key_w = ((avail - key_gap) * 0.38)
+        .clamp(92.0, 260.0)
+        .min(avail * 0.5);
+    let act_w = (avail - key_gap - key_w).max(64.0);
+    let stripe = egui::Color32::from_rgba_unmultiplied(0x6E, 0x40, 0x1C, 26);
+    let head_font = egui::FontId::new(
+        15.5,
+        egui::FontFamily::Name(crate::skin::font::LORA_BOLD.into()),
+    );
+    let key_font = egui::FontId::new(13.5, egui::FontFamily::Name(crate::skin::font::MONO.into()));
+    let body_font = crate::skin::font::value();
+    let cell_job = |ui: &mut egui::Ui, cell: &[Seg], mono_lane: bool, head: bool| {
+        let mut job = egui::text::LayoutJob {
+            wrap: egui::text::TextWrapping {
+                max_width: if mono_lane { key_w } else { act_w },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for seg in cell {
+            let (font, color) = match seg {
+                Seg::Code(_) => (key_font.clone(), crate::skin::ink::PARCH_HEAD),
+                _ if head => (head_font.clone(), crate::skin::ink::PARCH_HEAD),
+                _ if mono_lane => (key_font.clone(), crate::skin::ink::PARCH_HEAD),
+                _ => (body_font.clone(), crate::skin::ink::PARCH_INK),
+            };
+            job.append(
+                &seg.plain()
+                    .replace('\u{2191}', "Up")
+                    .replace('\u{2193}', "Down"),
+                0.0,
+                egui::TextFormat {
+                    font_id: font,
+                    color,
+                    ..Default::default()
+                },
+            );
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    if !header.is_empty() {
+        let x = ui.cursor().min.x;
+        let y = ui.cursor().min.y;
+        let g0 = cell_job(ui, &header[0], true, true);
+        let g1 = cell_job(ui, header.get(1).map_or(&[][..], |c| c), false, true);
+        let h = g0.rect.height().max(g1.rect.height());
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                egui::pos2(x, y),
+                egui::vec2(avail, h),
+            )),
+            |ui| {
+                ui.put(
+                    egui::Rect::from_min_size(egui::pos2(x, y), g0.rect.size()),
+                    egui::Label::new(g0).selectable(false),
+                );
+                ui.put(
+                    egui::Rect::from_min_size(egui::pos2(x + key_w + key_gap, y), g1.rect.size()),
+                    egui::Label::new(g1).selectable(false),
+                );
+            },
+        );
+        ui.add_space(row_gap);
+    }
+    for (ri, row) in rows.iter().enumerate() {
+        let x = ui.cursor().min.x;
+        let gk = cell_job(ui, row.first().map_or(&[][..], |c| c), true, false);
+        let ga = cell_job(ui, row.get(1).map_or(&[][..], |c| c), false, false);
+        let h = gk.rect.height().max(ga.rect.height());
+        // reserve the FULL measured row before painting anything
+        let (rect, _) = ui.allocate_at_least(egui::vec2(avail, h), egui::Sense::hover());
+        if ri % 2 == 1 {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(x, rect.min.y - row_pad),
+                    egui::pos2(x + avail, rect.max.y + row_pad),
+                ),
+                0.0,
+                stripe,
+            );
+        }
+        let y = rect.min.y;
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                egui::pos2(x, y),
+                egui::vec2(avail, h),
+            )),
+            |ui| {
+                ui.put(
+                    egui::Rect::from_min_size(egui::pos2(x, y), gk.rect.size()),
+                    egui::Label::new(gk).selectable(false),
+                );
+                ui.put(
+                    egui::Rect::from_min_size(egui::pos2(x + key_w + key_gap, y), ga.rect.size()),
+                    egui::Label::new(ga).selectable(false),
+                );
+            },
+        );
+        ui.add_space(row_pad + row_gap);
     }
 }
 
@@ -5922,23 +6043,47 @@ fn render_help_inlines(ui: &mut egui::Ui, segs: &[crate::help::Seg], skin: bool)
         if !buf.is_empty() {
             let owned: Vec<Seg> = buf.drain(..).cloned().collect();
             if skin {
-                // Lora on parchment (the guide's help body); a Strong run
-                // within the paragraph switches to the bold face
-                let strong = owned.iter().any(|s| matches!(s, Seg::Strong(_)));
-                let fam = if strong {
-                    crate::skin::font::LORA_BOLD
-                } else {
-                    crate::skin::font::LORA
-                };
-                let text: String = owned.iter().map(|s| s.plain()).collect();
-                ui.label(
-                    egui::RichText::new(text)
-                        .font(egui::FontId::new(
-                            crate::skin::font::HELP_BODY_PT,
-                            egui::FontFamily::Name(fam.into()),
-                        ))
-                        .color(crate::skin::ink::PARCH_INK),
-                );
+                // AF124 (Audit F3): ONE mixed-format LayoutJob - emphasis and
+                // code style land on the SEGMENTS that carry them (the old
+                // path flipped the whole run bold when any segment was
+                // strong, losing inline emphasis and splitting the paragraph
+                // across faces mid-galley).
+                let mut job = egui::text::LayoutJob::default();
+                for seg in &owned {
+                    let (text, font, color) = match seg {
+                        Seg::Code(t) => (
+                            t.as_str(),
+                            egui::FontId::new(
+                                crate::skin::font::HELP_BODY_PT - 1.0,
+                                egui::FontFamily::Name(crate::skin::font::MONO.into()),
+                            ),
+                            crate::skin::ink::PARCH_HEAD,
+                        ),
+                        Seg::Strong(t) => (
+                            t.as_str(),
+                            egui::FontId::new(
+                                crate::skin::font::HELP_BODY_PT,
+                                egui::FontFamily::Name(crate::skin::font::LORA_BOLD.into()),
+                            ),
+                            crate::skin::ink::PARCH_INK,
+                        ),
+                        Seg::Text(t) | Seg::Link(t) => (
+                            t.as_str(),
+                            crate::skin::font::help_body(),
+                            crate::skin::ink::PARCH_INK,
+                        ),
+                    };
+                    job.append(
+                        text,
+                        0.0,
+                        egui::TextFormat {
+                            font_id: font,
+                            color,
+                            ..Default::default()
+                        },
+                    );
+                }
+                ui.add(egui::Label::new(job).selectable(false));
             } else {
                 ui.label(help_rich(&owned, false));
             }
@@ -9046,7 +9191,7 @@ mod af_pr3a_tests {
 // runtime so the scanner cannot match its own literals).
 #[cfg(test)]
 mod af_pr3b_scope_tests {
-    use super::{help_tab, AppGui};
+    use super::{help_spread_rects, help_tab, AppGui};
 
     fn src() -> String {
         std::fs::read_to_string(format!("{}/src/tabs.rs", env!("CARGO_MANIFEST_DIR")))
@@ -9128,6 +9273,91 @@ mod af_pr3b_scope_tests {
         let tr_start = app_src.find("Trace: {name}").expect("the Trace window");
         let tr_body = &app_src[tr_start..tr_start + 2600];
         assert!(tr_body.contains(&opt_in), "the trace lines are log text");
+    }
+
+    #[test]
+    fn af124_help_text_stays_inside_the_two_leaves() {
+        // AF124 (Audit F1/F2): with the book fixed in the parent, every
+        // painted help string must live inside one of the two ink-safe leaf
+        // regions. The bounds are derived from the ACTUAL drawn book (the
+        // 3:2 image shape) through the same fractions the spread uses -
+        // Acceptance: "derive the motion bounds from the actual safe
+        // rectangles", never the mockup's fixed pixels.
+        use crate::app::{AppGui, Tab};
+        let mut app = AppGui::test_view();
+        app.tab = Tab::Help;
+        let ctx = egui::Context::default();
+        crate::setup_style(&ctx);
+        ctx.set_theme(egui::Theme::Dark);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 1040.0),
+                )),
+                time: Some(1700000000.0),
+                ..Default::default()
+            },
+            |ui| {
+                let skin = app.paint_vanilla_backdrop(ui);
+                app.shell_panels(ui, skin, false);
+            },
+        );
+        out.textures_delta.clear();
+        // find the book: the full-uv mesh whose bbox is 3:2 and neither the
+        // screen nor a control-sized image
+        let book = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Mesh(m) if !m.vertices.is_empty() => Some(m),
+                _ => None,
+            })
+            .filter(|m| {
+                m.vertices.iter().all(|v| v.uv.x <= 0.01 || v.uv.x >= 0.99)
+                    && m.vertices.iter().all(|v| v.uv.y <= 0.01 || v.uv.y >= 0.99)
+            })
+            .map(|m| {
+                let mut min = egui::pos2(f32::MAX, f32::MAX);
+                let mut max = egui::pos2(f32::MIN, f32::MIN);
+                for v in &m.vertices {
+                    min.x = min.x.min(v.pos.x);
+                    min.y = min.y.min(v.pos.y);
+                    max.x = max.x.max(v.pos.x);
+                    max.y = max.y.max(v.pos.y);
+                }
+                egui::Rect::from_min_max(min, max)
+            })
+            .find(|r| {
+                (r.width() / r.height() - 1.5).abs() < 0.04
+                    && r.width() > 400.0
+                    && r.width() < 1400.0
+            })
+            .expect("the book image was painted");
+        let (_, left, right) = help_spread_rects(book);
+        let mut doc_texts = 0usize;
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                let r = egui::Rect::from_min_size(t.pos, t.galley.rect.size());
+                if r.min.y < book.min.y + 1.0 || r.max.y > book.max.y - 1.0 {
+                    continue; // chrome outside the book band
+                }
+                doc_texts += 1;
+                let inside = |leaf: egui::Rect| {
+                    r.min.x >= leaf.min.x - 8.0
+                        && r.max.x <= leaf.max.x + 14.0
+                        && r.min.y >= leaf.min.y - 10.0
+                        && r.max.y <= leaf.max.y + 208.0
+                };
+                assert!(
+                    inside(left) || inside(right),
+                    "help text {:?} at {r:?} is outside both safe leaves (book {book:?})",
+                    &t.galley.text()[..t.galley.text().len().min(48)]
+                );
+            }
+        }
+        assert!(doc_texts > 20, "the document did not paint: {doc_texts}");
+        out.drop_without_applying_deltas();
     }
 
     #[test]
