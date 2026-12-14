@@ -3460,25 +3460,19 @@ impl AppGui {
                 let corner = 56.0 * ((ui.available_width() + 2.0 * self.content_margin) / 1536.0)
                     .clamp(0.42, 0.94)
                     + 8.0;
-                // AF124 (pass 6): measure the whole branding cluster and SKIP
-                // it when the row has no overflow-free room for it (the left
-                // facts own the space) - at extreme app zoom (a 576 pt logical
-                // width) the wordmark used to paint over the clock text.
+                // AF124 (pass 6): the cluster needs a fixed POINT-space budget
+                // - the char model (never a live `layout_no_wrap`: the extra
+                // atlas insertion perturbs glyph packing between captures and
+                // broke the byte-identical Help top/end pair). At extreme app
+                // zoom the left facts own the row and the branding is skipped.
                 let crest = tabs::row_height_at(crate::skin::geom::FOOT_ICON, scale) * 0.85;
-                let measure = |s: &str, st: &egui::TextStyle| -> f32 {
-                    let fid = st.resolve(ui.style());
-                    ui.painter()
-                        .layout_no_wrap(s.to_string(), fid, egui::Color32::PLACEHOLDER)
-                        .rect
-                        .width()
-                };
                 let brand_w = corner
                     + crest
-                    + 4.0
-                    + measure("Addons Forever", &egui::TextStyle::Body) * 1.06
-                    + 4.0
-                    + measure(&ver, &egui::TextStyle::Small);
-                if ui.available_width() >= brand_w + 8.0 {
+                    + 8.0
+                    + 14.0 * crate::design::col::CHAR_W_BODY * 1.06
+                    + (ver.chars().count() as f32) * crate::design::col::CHAR_W_SMALL
+                    + 4.0;
+                if ui.available_width() >= brand_w {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(corner);
                         ui.add(
