@@ -745,6 +745,19 @@ fn af124_snapshots() {
     snap_long_row("01c-long-row", [1440.0, 1040.0], 1.0, true);
     snap_overflow_open("01d-overflow-open", [1440.0, 1040.0], 1.0, true);
     snap_active_job("01e-active-job", [1440.0, 1040.0], 1.0, true);
+    snap_settings_scrolled("04b-settings-end", [1440.0, 1040.0], 1.0, true);
+}
+
+/// AF124 (Acceptance 2, "every group ... reachable"): the Settings scroll
+/// area at the END of the document - the bottom groups (Portable, Import,
+/// Export) sit clear above the fixed Save bar.
+fn snap_settings_scrolled(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
+    std::fs::create_dir_all(out_dir()).ok();
+    let mut app = fixture_app(Tab::Settings);
+    app.tab = Tab::Settings;
+    let wheels = vec![(egui::pos2(size[0] * 0.5, size[1] * 0.5), -9_000.0)];
+    let (w, h, buf) = render_inner(&mut app, size, ppp, dark, false, Some(wheels));
+    emit(name, size, ppp, w, h, &buf);
 }
 
 /// AF124: wheel-scroll BOTH help leaves hard after they exist, then capture.
