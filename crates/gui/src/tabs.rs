@@ -4560,13 +4560,14 @@ fn sg_client(app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
                         ui,
                         egui::TextEdit::singleline(&mut dir_txt)
                             .hint_text(addons_forever_core::config::addons_dir_example()),
-                        (lane - 176.0).max(180.0),
+                        (lane - 176.0).max(crate::design::form::FIELD_W_NARROW * 0.5),
                         30.0,
                     )
                 } else {
+                    // the classic path keeps its exact pre-existing width
                     ui.add(
                         egui::TextEdit::singleline(&mut dir_txt)
-                            .desired_width((lane - 176.0).max(180.0))
+                            .desired_width(crate::design::form::FIELD_W)
                             .hint_text(addons_forever_core::config::addons_dir_example()),
                     )
                 };
