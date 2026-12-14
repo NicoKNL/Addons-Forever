@@ -19,6 +19,12 @@ use egui::{Color32, ColorImage, Pos2, Rect, TextureId, Vec2};
 
 use crate::app::{AppGui, Tab};
 
+/// Frozen "last check" stamp for every capture: the footer clock renders
+/// `fmt_ts(last_check)`, and wall-clock now() drifts minute to minute - the
+/// Help top/end pair must show byte-identical chrome (kit rule 26: "a
+/// changed clock or hover also fails the strict comparison").
+const SNAPSHOT_CHECK_TS: i64 = 1_700_000_000 - 900;
+
 // ---------------------------------------------------------------- raster
 
 struct Raster {
@@ -198,6 +204,39 @@ pub fn render_with(
     dark: bool,
     dialogs: bool,
 ) -> (usize, usize, Vec<Color32>) {
+    render_inner(app, size, ppp, dark, dialogs, None)
+}
+
+/// AF124 (Acceptance 2): the scrolled-Help capture injects real wheel
+/// events over the leaves after the first frames (the motion is the
+/// widget's own, not a hand-set offset). One leaf is scrolled per frame,
+/// since a frame carries exactly one pointer position.
+///
+/// `render_inner` is the single entry; `wheels` carries one (pos, dy) per
+/// leaf to scroll, delivered on consecutive frames 3, 4, ...
+fn render_inner(
+    app: &mut AppGui,
+    size: [f32; 2],
+    ppp: f32,
+    dark: bool,
+    dialogs: bool,
+    wheels: Option<Vec<(egui::Pos2, f32)>>,
+) -> (usize, usize, Vec<Color32>) {
+    render_inner_ex(app, size, ppp, dark, dialogs, wheels, None)
+}
+
+/// `pre` runs once against the CAPTURE context (before the first frame), so
+/// fixtures can upload textures exactly like the live app would.
+#[allow(clippy::type_complexity)] // capture plumbing: pre-upload hook signature
+fn render_inner_ex(
+    app: &mut AppGui,
+    size: [f32; 2],
+    ppp: f32,
+    dark: bool,
+    dialogs: bool,
+    wheels: Option<Vec<(egui::Pos2, f32)>>,
+    mut pre: Option<&mut dyn FnMut(&mut AppGui, &egui::Context)>,
+) -> (usize, usize, Vec<Color32>) {
     app.window_size = Some(Vec2::new(size[0], size[1]));
     let ctx = egui::Context::default();
     crate::setup_style(&ctx);
@@ -209,6 +248,9 @@ pub fn render_with(
     // dev-tool only: the capture scale (the pinned production rule - no
     // forced scale - lives in the app sources, not here)
     ctx.set_pixels_per_point(ppp);
+    if let Some(pre) = pre.as_mut() {
+        pre(app, &ctx);
+    }
 
     fn paint(app: &mut AppGui, ui: &mut egui::Ui, dialogs: bool) {
         // AF124 (Audit G): the capture runs the app's OWN shell builder
@@ -218,10 +260,34 @@ pub fn render_with(
         app.shell_panels(ui, skin, dialogs);
     }
 
-    let input = || egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]))),
-        time: Some(1700000000.0),
-        ..Default::default()
+    let input = |frame: usize| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]))),
+            time: Some(1700000000.0 + frame as f64 * 0.4),
+            ..Default::default()
+        };
+        if let Some(ws) = wheels.as_ref() {
+            if !ws.is_empty() {
+                // park the virtual pointer over the leaf that receives this
+                // frame's wheel: one wheel per frame, one pointer per frame
+                let hover = frame.saturating_sub(3).min(ws.len() - 1);
+                if frame >= 2 {
+                    raw.events.push(egui::Event::PointerMoved(ws[hover].0));
+                }
+                if let Some(i) = frame.checked_sub(3) {
+                    if let Some((_, dy)) = ws.get(i) {
+                        raw.events.push(egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: Vec2::new(0.0, *dy),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                }
+            }
+        }
+        raw
     };
     // run until the texture deltas come back clean (the font atlas and the
     // lazily loaded skin textures settle over a couple of frames)
@@ -229,8 +295,11 @@ pub fn render_with(
     let mut prims: Vec<ClippedPrimitive> = Vec::new();
     let mut ppp_out = ppp;
     let mut settled = false;
-    for _ in 0..16 {
-        let mut out = ctx.run_ui(input(), |ui| paint(app, ui, dialogs));
+    // wheels land in frames 3..3+len; keep running until they are delivered,
+    // else the texture-settle break below exits before the scroll ever happens
+    let wheel_delivered = wheels.as_ref().map_or(0, |w| w.len() + 4);
+    for frame in 0..16 {
+        let mut out = ctx.run_ui(input(frame), |ui| paint(app, ui, dialogs));
         for (id, deltas) in &out.textures_delta.set {
             for delta in deltas {
                 let img = match &delta.image {
@@ -267,7 +336,7 @@ pub fn render_with(
         out.textures_delta.clear();
         prims = ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
         ppp_out = out.pixels_per_point;
-        if settled {
+        if settled && frame + 1 >= wheel_delivered {
             break;
         }
     }
@@ -353,7 +422,7 @@ pub fn snap_addon(
             files: vec![],
         }),
         cached_at: None,
-        last_checked: Some(chrono::Utc::now().timestamp() - 900),
+        last_checked: Some(SNAPSHOT_CHECK_TS),
         provider_data: serde_json::Value::Null,
         pending_update: remote.map(|r| PendingUpdate {
             file_id: "fixture-file".into(),
@@ -470,7 +539,7 @@ fn fixture_app(tab: Tab) -> AppGui {
         .collect();
     app.updates_set = app.updates.iter().cloned().collect();
     app.addons = rows;
-    app.last_check = Some(chrono::Utc::now().timestamp() - 900);
+    app.last_check = Some(SNAPSHOT_CHECK_TS);
     app.check_clean = true;
     app.tab = tab;
     app.logs = std::collections::VecDeque::from_iter(
@@ -667,4 +736,81 @@ fn af124_snapshots() {
     snap("05-scale150", Tab::Log, [1440.0, 1040.0], 1.5, true);
     snap("08-scale150", Tab::Addons, [820.0, 540.0], 1.5, true);
     snap_remove("07-remove", [1440.0, 1040.0], 1.0, true);
+    // AF124 (Acceptance 1/2): the scrolled Help pair (book fixed, one leaf
+    // moves) and a REAL project-image fixture row beside a missing-image row.
+    snap_help_scrolled("06b-help-end", [1440.0, 1040.0], 1.0, true);
+    snap_icon_fixture("01-art-fixture", [1440.0, 1040.0], 1.0, true);
+}
+
+/// AF124: wheel-scroll BOTH help leaves hard after they exist, then capture.
+/// The book must stay pixel-fixed; only the leaves' text and thumbs move
+/// (`check.py --pair top end` proves the invariant externally).
+fn snap_help_scrolled(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
+    std::fs::create_dir_all(out_dir()).ok();
+    let mut app = fixture_app(Tab::Help);
+    app.tab = Tab::Help;
+    // the two leaf centers at the reference layout (book aspect-fit in the
+    // central panel); wheels in POINTS down, left leaf first then right
+    let wheels = vec![
+        (egui::pos2(size[0] * 0.28, size[1] * 0.55), -700.0),
+        (egui::pos2(size[0] * 0.72, size[1] * 0.55), -700.0),
+    ];
+    let (w, h, buf) = render_inner(&mut app, size, ppp, dark, false, Some(wheels));
+    let path = format!(
+        "{}/{}-{}x{}-p{}.png",
+        out_dir(),
+        name,
+        size[0] as i32,
+        size[1] as i32,
+        ppp
+    );
+    write_png(&path, w, h, &buf);
+    eprintln!("snapshot: {path}");
+}
+
+/// AF124: one identity holds a REAL decoded project image (uploaded on the
+/// capture context, exactly like a live `Ev::ProjectIcon` completion), the
+/// next rows stay unresolved (initials) - the real-image-fixture /
+/// missing-image pair from the Acceptance list.
+fn snap_icon_fixture(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
+    std::fs::create_dir_all(out_dir()).ok();
+    let mut app = fixture_app(Tab::Addons);
+    app.tab = Tab::Addons;
+    let mut pre = |app: &mut AppGui, ctx: &egui::Context| {
+        let gen = app.icon_gen();
+        // a tiny deterministic 24x24 gradient (the same bytes every run)
+        let mut px = Vec::with_capacity(24 * 24 * 4);
+        for y in 0..24u32 {
+            for x in 0..24u32 {
+                px.push((x * 10) as u8);
+                px.push((y * 10) as u8);
+                px.push(160);
+                px.push(255);
+            }
+        }
+        let img = egui::ColorImage::from_rgba_unmultiplied([24, 24], &px);
+        let first = app
+            .addons
+            .first()
+            .map(|a| (a.provider.as_str().to_string(), a.external_id.clone()));
+        if let Some((provider, external_id)) = first {
+            let ident = crate::project_icons::IconIdent {
+                provider,
+                external_id,
+            };
+            app.icon_store
+                .insert_ready(&ident, "fixture", gen, gen, img, ctx);
+        }
+    };
+    let (w, h, buf) = render_inner_ex(&mut app, size, ppp, dark, false, None, Some(&mut pre));
+    let path = format!(
+        "{}/{}-{}x{}-p{}.png",
+        out_dir(),
+        name,
+        size[0] as i32,
+        size[1] as i32,
+        ppp
+    );
+    write_png(&path, w, h, &buf);
+    eprintln!("snapshot: {path}");
 }
