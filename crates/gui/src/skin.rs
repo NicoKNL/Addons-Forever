@@ -78,6 +78,21 @@ pub mod atlas {
     pub const ICONS_PX: [u32; 2] = [1254, 1254];
     pub const MARKS_PX: [u32; 2] = [320, 256];
 
+    /// AF124 (Audit A3): an atlas miss is a programming error dressed as
+    /// artwork (the "unknown mark shows an up-arrow" trap). Loud once per
+    /// name, silent forever after; the painted fallback stays stable.
+    fn warn_unknown_atlas(kind: &str, name: &str) {
+        use std::collections::HashSet;
+        use std::sync::{Mutex, OnceLock};
+        static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        let set = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
+        let key = format!("{kind}\u{1}{name}");
+        let fresh = set.lock().map(|mut g| g.insert(key)).unwrap_or(false);
+        if fresh {
+            tracing::warn!("unknown atlas {kind} name {name:?} (painted with the fallback)");
+        }
+    }
+
     /// `icons.png` tiles by atlas name (source px rect).
     pub fn icon_rect(name: &str) -> [u32; 4] {
         match name {
@@ -108,7 +123,12 @@ pub mod atlas {
             "lens" => [1006, 1006, 244, 244],
             // an unknown category gets the stable generic icon (the guide's
             // backpack); never a network lookup, never a name exception.
-            _ => [254, 3, 244, 244],
+            // AF124 (Audit A3): the miss is loud in diagnostics (once per
+            // name) so a typo cannot silently masquerade as an update.
+            _ => {
+                warn_unknown_atlas("icon", name);
+                [254, 3, 244, 244]
+            }
         }
     }
 
@@ -131,7 +151,12 @@ pub mod atlas {
             "open" => [192, 128, 64, 64],
             "trash" => [256, 128, 64, 64],
             "stop" => [0, 192, 64, 64],
-            _ => [0, 0, 64, 64],
+            // AF124 (Audit A3): see icon_rect - the fallback is stable, the
+            // name is reported.
+            _ => {
+                warn_unknown_atlas("mark", name);
+                [0, 0, 64, 64]
+            }
         }
     }
 
@@ -623,18 +648,41 @@ pub mod font {
         defs.font_data
             .insert(LATO_BOLD.into(), data(art::FONT_LATO_BOLD));
         defs.font_data.insert(MONO.into(), data(art::FONT_DMMONO));
-        for (name, faces) in [
-            (ECZAR, vec![ECZAR]),
-            (LORA, vec![LORA]),
-            (LORA_BOLD, vec![LORA_BOLD]),
-            (LATO, vec![LATO]),
-            (LATO_BOLD, vec![LATO_BOLD]),
-            (MONO, vec![MONO]),
-        ] {
-            defs.families.insert(
-                FontFamily::Name(name.into()),
-                faces.iter().map(|f| f.to_string()).collect(),
-            );
+        // AF124 (Audit F3): the six faces above are display fonts with real
+        // cmap gaps (no U+2191/2193 arrow glyphs). A named family that
+        // registers ONE face paints those code points as boxes - the Help
+        // tab's missing-glyph defect. Every named family gets the full
+        // deduplicated chain: its own primary face first, then the other
+        // bundled skin faces, then egui's default proportional and
+        // monospace chains (the system/bundled fallbacks).
+        let skin_all = [ECZAR, LORA, LORA_BOLD, LATO, LATO_BOLD, MONO];
+        let default_chains: Vec<String> = [FontFamily::Proportional, FontFamily::Monospace]
+            .into_iter()
+            .flat_map(|fam| {
+                defs.families
+                    .get(&fam)
+                    .into_iter()
+                    .flat_map(|d| d.iter().cloned())
+            })
+            .collect();
+        let chain_for = |primary: &str| -> Vec<String> {
+            let mut chain: Vec<String> = vec![primary.to_string()];
+            let push = |name: &str, chain: &mut Vec<String>| {
+                if !chain.iter().any(|c| c == name) {
+                    chain.push(name.to_string());
+                }
+            };
+            for f in skin_all {
+                push(f, &mut chain);
+            }
+            for name in &default_chains {
+                push(name, &mut chain);
+            }
+            chain
+        };
+        for name in skin_all {
+            let chain = chain_for(name);
+            defs.families.insert(FontFamily::Name(name.into()), chain);
         }
         if let Some(fam) = defs.families.get_mut(&FontFamily::Proportional) {
             fam.insert(0, LATO.to_string());
@@ -1549,5 +1597,88 @@ pub mod ctl {
                 Stroke::NONE,
             );
         }
+    }
+}
+
+/// AF124 (Audit A4): the straight-alpha conversion contract.
+#[cfg(test)]
+mod af124_alpha_tests {
+    use super::*;
+
+    fn png_rgba(pixels: &[[u8; 4]], w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wtr = enc.write_header().unwrap();
+            let mut raw = Vec::with_capacity((w * h * 4) as usize);
+            for p in pixels {
+                raw.extend_from_slice(p);
+            }
+            wtr.write_image_data(&raw).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn half_alpha_white_converts_exactly_once() {
+        // the audit's probe: a half-opacity white antialiased edge pixel
+        let png = png_rgba(&[[255, 255, 255, 128]], 1, 1);
+        let got = decode_png(&png);
+        let want = ColorImage::from_rgba_unmultiplied([1, 1], &[255, 255, 255, 128]);
+        assert_eq!(got.pixels[0], want.pixels[0], "double premultiply is back");
+        // and a second alpha op is WRONG: the historical defect moved the
+        // premultiplied value a second time
+        let p = got.pixels[0];
+        let second_op = Color32::from_rgba_premultiplied(
+            (p.r() as u16 * p.a() as u16 / 255) as u8,
+            (p.g() as u16 * p.a() as u16 / 255) as u8,
+            (p.b() as u16 * p.a() as u16 / 255) as u8,
+            p.a(),
+        );
+        assert_ne!(p, second_op, "the probe pixel must be alpha-sensitive");
+    }
+
+    #[test]
+    fn named_families_carry_deduped_fallback_chains() {
+        // AF124 (Audit F3): single-face named families painted boxes for
+        // every glyph outside the display fonts' cmaps (U+2191/U+2193).
+        let mut defs = egui::FontDefinitions::default();
+        font::install(&mut defs);
+        for name in [
+            font::ECZAR,
+            font::LORA,
+            font::LORA_BOLD,
+            font::LATO,
+            font::LATO_BOLD,
+            font::MONO,
+        ] {
+            let fam = &defs.families[&egui::FontFamily::Name(name.into())];
+            assert_eq!(fam[0], name, "primary face first");
+            assert!(fam.len() > 4, "{name} chain too short to fall back");
+            let mut dedup = fam.clone();
+            dedup.dedup();
+            let mut seen = std::collections::HashSet::new();
+            assert!(
+                dedup.iter().all(|f| seen.insert(f.clone())),
+                "{name} chain has repeats"
+            );
+        }
+        // the defaults still lead with the skin's text faces
+        assert_eq!(
+            defs.families[&egui::FontFamily::Proportional][0],
+            font::LATO
+        );
+        assert_eq!(defs.families[&egui::FontFamily::Monospace][0], font::MONO);
+    }
+
+    #[test]
+    fn opaque_frame_and_book_pixels_are_untouched() {
+        // fully opaque pixels round-trip exactly (no tint, no halo)
+        let png = png_rgba(&[[10, 20, 30, 255], [240, 250, 255, 255]], 2, 1);
+        let got = decode_png(&png);
+        assert_eq!(got.pixels[0], Color32::from_rgb(10, 20, 30));
+        assert_eq!(got.pixels[1], Color32::from_rgb(240, 250, 255));
     }
 }
