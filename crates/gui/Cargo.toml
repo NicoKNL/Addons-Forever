@@ -27,6 +27,9 @@ arboard = "3"
 addons-forever-core = { path = "../core" }
 open = "5"
 png = "0.18"
+# AF124 (Project-Icons): UNTRUSTED image decode with explicit budgets -
+# only the raster codecs the icon path actually declares.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

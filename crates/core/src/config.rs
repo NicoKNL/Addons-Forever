@@ -126,6 +126,11 @@ pub struct NetworkSection {
     pub wago_api_key: String,
     /// Never touch the network (browse cached state only).
     pub offline: bool,
+    /// AF124 (Project-Icons): fetch real provider project artwork over the
+    /// image-only network path (media.forgecdn.net / storage.tukui.org /
+    /// hub.wowup.io/img). OFF by default: automatic image traffic is an
+    /// explicit opt-in; local declared artwork always works without it.
+    pub load_project_icons: bool,
 }
 
 impl Default for NetworkSection {
@@ -135,6 +140,7 @@ impl Default for NetworkSection {
             github_token: String::new(),
             wago_api_key: String::new(),
             offline: false,
+            load_project_icons: false,
         }
     }
 }
@@ -385,6 +391,11 @@ impl AppConfig {
         kv(&mut s, "github_token", &self.network.github_token);
         kv(&mut s, "wago_api_key", &self.network.wago_api_key);
         kv_bool(&mut s, "offline", self.network.offline);
+        kv_bool(
+            &mut s,
+            "load_project_icons",
+            self.network.load_project_icons,
+        );
         s.push('\n');
         s.push_str("[ui]\n");
         kv(&mut s, "theme", self.ui.theme.as_str());
@@ -642,6 +653,10 @@ fn cfg_from_ini_with_report(ini: &Ini) -> Result<(AppConfig, Option<AutoUpdateMi
         cfg.network.wago_api_key = s.get("wago_api_key").unwrap_or("").to_string();
         cfg.network.offline = s
             .get("offline")
+            .map(|v| parse_bool(v, false))
+            .unwrap_or(false);
+        cfg.network.load_project_icons = s
+            .get("load_project_icons")
             .map(|v| parse_bool(v, false))
             .unwrap_or(false);
     }
@@ -958,6 +973,28 @@ mod tests {
         cfg2.app.self_update = true;
         let ini2 = Ini::load_from_str_noescape(&cfg2.to_ini_text()).unwrap();
         assert!(cfg_from_ini(&ini2).unwrap().app.self_update);
+    }
+
+    #[test]
+    fn load_project_icons_defaults_off_and_round_trips() {
+        // AF124 (Project-Icons 3): absent key = OFF for a previously unseen
+        // setting; the saved preference survives load/save unchanged; an
+        // explicit enable persists.
+        let ini = Ini::load_from_str("[network]\ncurse_api_key = k\n").unwrap();
+        assert!(!cfg_from_ini(&ini).unwrap().network.load_project_icons);
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.network.load_project_icons);
+        cfg.network.load_project_icons = true;
+        let text = cfg.to_ini_text();
+        assert!(text.contains("load_project_icons = true"), "{text}");
+        let back = cfg_from_ini(&Ini::load_from_str_noescape(&text).unwrap()).unwrap();
+        assert!(back.network.load_project_icons);
+        // repeated sections: the LAST value wins (same rule as every key)
+        let ini = Ini::load_from_str(
+            "[network]\nload_project_icons = false\n[network]\nload_project_icons = true\n",
+        )
+        .unwrap();
+        assert!(cfg_from_ini(&ini).unwrap().network.load_project_icons);
     }
 
     /// AF-PERF Phase 2: the new `[updates] check_ttl_minutes` key round-trips,

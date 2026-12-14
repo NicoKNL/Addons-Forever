@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
+use crate::project_icons::{self, IconIdent};
 use addons_forever_core::config::{AppConfig, AutoUpdateMigration};
 use addons_forever_core::engine::deps::{self, DepStatus};
 use addons_forever_core::engine::install::{self, InstallProgress};
@@ -124,6 +125,16 @@ pub enum Cmd {
     /// `Ev::ClipboardText` and fills the field that requested it.
     ClipboardRead {
         target: ClipboardTarget,
+    },
+    /// AF124 (Project-Icons): resolve one addon's project art (approved
+    /// provider thumbnail, else the addon's OWN declared local raster).
+    /// Runs detached with a bounded concurrency; the completion carries the
+    /// request generation so a stale policy switch drops it.
+    LoadProjectIcon {
+        ident: IconIdent,
+        gen: u64,
+        url: Option<String>,
+        local_dirs: Vec<PathBuf>,
     },
     /// AF-PR3A (review point 4): write text to the system clipboard on a
     /// blocking thread with the same retry budget as reads. The egui
@@ -371,6 +382,16 @@ pub enum Ev {
     },
     /// AF-P3-c spec 2: result of an off-thread clipboard read
     /// (`Cmd::ClipboardRead`), routed back to the field that requested it.
+    /// AF124 (Project-Icons): the outcome of one LoadProjectIcon job. The
+    /// provider key + external id ride back unchanged so the UI matches the
+    /// CURRENT identity + revision; a mismatch is dropped. An icon failure is
+    /// NOT Ev::Failed (it resets nothing).
+    ProjectIcon {
+        ident: IconIdent,
+        gen: u64,
+        rev: String,
+        image: Result<egui::ColorImage, String>,
+    },
     ClipboardText {
         target: ClipboardTarget,
         result: Result<String, String>,
@@ -1705,6 +1726,52 @@ impl Worker {
 
     /// Search fetches ALL result pages (bounded) so the UI can sort the complete
     /// result list, not just one server page.
+    /// AF124 (Project-Icons): detached icon fetch - three concurrent jobs
+    /// shared process-wide, unique queue enforced on the UI side. Never
+    /// awaited inside the command loop.
+    fn spawn_icon_job(
+        &self,
+        ident: IconIdent,
+        gen: u64,
+        url: Option<String>,
+        local_dirs: Vec<PathBuf>,
+    ) {
+        let rev = project_icons::revision_of(url.as_deref(), &local_dirs);
+        let ev = self.ev.clone();
+        let ua = self.cfg.user_agent(env!("CARGO_PKG_VERSION"));
+        tokio::spawn(async move {
+            use std::sync::OnceLock;
+            static SEM: OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = OnceLock::new();
+            let sem = SEM.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(3)));
+            let permit = match sem.clone().acquire_owned().await {
+                Ok(p) => p,
+                Err(_) => return,
+            };
+            let image = match &url {
+                Some(u) => {
+                    let client = addons_forever_core::net::build_image_client(&ua);
+                    match addons_forever_core::net::get_image(&client, &ident.provider, u).await {
+                        Ok(bytes) => project_icons::decode_bounded(&bytes),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+                None => tokio::task::spawn_blocking(move || {
+                    project_icons::load_declared_local_icon(&local_dirs)
+                })
+                .await
+                .map_err(|_| "icon reader panicked".to_string())
+                .and_then(|r| r),
+            };
+            drop(permit);
+            let _ = ev.send(Ev::ProjectIcon {
+                ident,
+                gen,
+                rev,
+                image,
+            });
+        });
+    }
+
     async fn do_search(&mut self, provider: ProviderKind, query: String, gen: u64, _page: u32) {
         const PER: usize = 50;
         // AF-P3-b spec 4: the cap constant is module-level (the UI's
@@ -2716,6 +2783,12 @@ async fn dispatch(
             page,
             gen,
         } => w.do_search(provider, query, gen, page).await,
+        Cmd::LoadProjectIcon {
+            ident,
+            gen,
+            url,
+            local_dirs,
+        } => w.spawn_icon_job(ident, gen, url, local_dirs),
         Cmd::Changelog { key } => w.do_changelog(key).await,
         Cmd::ExportAddons(p) => w.do_export(p),
         Cmd::ImportAddons(p) => w.do_import(p).await,

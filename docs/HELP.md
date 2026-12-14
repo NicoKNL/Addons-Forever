@@ -83,6 +83,14 @@ program. There is no telemetry - network traffic goes only to the addon
 sites you use, and the Log tab shows what happened. The Privacy notes
 ship next to the program (PRIVACY.md).
 
+Installed addons can show their own artwork (the `IconTexture` their files
+declare) without any network activity. Showing provider thumbnails for
+search results is a separate opt-in: the `Load project icons online`
+checkbox in the Providers group (off by default). It fetches one small
+image per visible project, from a narrow image-only allowlist, with no keys
+or tokens attached and nothing written to disk. Offline mode overrides it:
+no request is ever made while Offline is on.
+
 ## Project page
 
 Addons Forever is open source. The project page has the source code, the

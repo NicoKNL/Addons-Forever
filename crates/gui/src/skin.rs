@@ -618,6 +618,9 @@ pub mod font {
     pub fn addon_name() -> FontId {
         FontId::new(NAME_PT, family(LATO_BOLD))
     }
+    pub fn lato_bold_family() -> egui::FontFamily {
+        family(LATO_BOLD)
+    }
     pub fn value() -> FontId {
         FontId::new(VALUE_PT, family(LATO))
     }
@@ -1233,6 +1236,67 @@ pub mod ctl {
             Stroke::new(1.0, Color32::from_black_alpha(110)),
         );
         // black keyline + the brass bevel just inside it (the guide's recipe)
+        p.rect_stroke(
+            rect.shrink(0.5),
+            3.0,
+            Stroke::new(1.0, Color32::BLACK),
+            egui::StrokeKind::Inside,
+        );
+        p.rect_stroke(
+            rect.shrink(1.5),
+            2.5,
+            Stroke::new(1.5, Color32::from_rgb(0x9A, 0x7E, 0x4E)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    /// AF124 (Project-Icons D/E): the neutral project-art frame. The SAME
+    /// metal rim and dark field whether it holds real artwork or the initials
+    /// placeholder; the image is CONTAINED uniformly (no stretch, no tint, no
+    /// circle mask), and the rim sits OUTSIDE the picture.
+    pub fn project_art_slot(
+        ui: &egui::Ui,
+        rect: Rect,
+        texture: Option<&egui::TextureHandle>,
+        title: &str,
+        pad: f32,
+    ) {
+        let p = ui.painter();
+        p.rect_filled(rect, 3.0, Color32::from_rgb(0x0C, 0x0E, 0x11));
+        let inner = rect.shrink(pad.max(1.0));
+        p.rect_filled(inner, 1.0, Color32::from_rgb(0x0A, 0x0C, 0x0F));
+        match texture {
+            Some(t) => {
+                let isz = t.size_vec2();
+                if isz.x > 0.0 && isz.y > 0.0 {
+                    let scale = (inner.width() / isz.x).min(inner.height() / isz.y);
+                    let dst = Rect::from_center_size(
+                        inner.center(),
+                        egui::vec2(
+                            (isz.x * scale).min(inner.width()),
+                            (isz.y * scale).min(inner.height()),
+                        ),
+                    );
+                    p.image(
+                        t.id(),
+                        dst,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+            }
+            None => {
+                let init = crate::project_icons::initials(title);
+                let pt = (inner.height() * 0.42).clamp(9.0, 22.0);
+                p.text(
+                    inner.center(),
+                    egui::Align2::CENTER_CENTER,
+                    init,
+                    FontId::new(pt, super::font::lato_bold_family()),
+                    ink::VALUE,
+                );
+            }
+        }
         p.rect_stroke(
             rect.shrink(0.5),
             3.0,

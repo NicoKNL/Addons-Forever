@@ -9,6 +9,7 @@ mod cli;
 mod design;
 mod help;
 mod icon;
+mod project_icons;
 mod rowstate;
 mod selfupdate;
 mod single;

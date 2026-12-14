@@ -26,6 +26,31 @@ is refused before it leaves the process:
 | `addons.wago.io` | Reserved: the Wago API key (`[network] wago_api_key`) is stored for a future Wago provider. No Wago provider module ships yet, so the app makes no request to this host and the key is never sent. |
 | hosts of zip URLs you add yourself | `zip URL` installs: the URL you type authorizes exactly that host |
 
+### Project icons (opt-in, off by default)
+
+Addons can show their own thumbnail artwork. Installed addons can display the
+image their own files declare, with no network activity, whether or not this
+setting is on. To also show provider thumbnails in search results there is a
+separate, narrow path: `[network] load_project_icons` (a Settings checkbox,
+**off by default**). When you turn it on (and are not in Offline mode) the app
+fetches one small image per project you can see, only from a distinct
+image-only allowlist, separate from the provider API hosts above:
+
+| Domain | Purpose |
+|---|---|
+| `media.forgecdn.net` | CurseForge project avatars |
+| `storage.tukui.org` | Tukui project logos |
+| `hub.wowup.io` (`/img/` paths only) | WowUp Hub project images |
+
+This image path is deliberately tight: it uses no API key, no GitHub token, no
+provider headers, no cookies, and no referrer; it does not follow redirects; it
+has a short timeout; it accepts only PNG/JPEG under a size budget; and the only
+thing the image host sees is its own image URL (so your IP address and which
+project image you are viewing) plus the static `User-Agent`. The images live in
+memory only, are never written to disk, and are dropped when you switch edition
+or turn the setting off. Offline mode blocks even this path: with it on, no code
+path makes a request. A GitHub owner avatar is never used as project artwork.
+
 What the functional requests disclose:
 
 - **Scanning** computes fingerprints of your installed addon folders. CurseForge

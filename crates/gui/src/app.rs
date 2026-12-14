@@ -1335,6 +1335,14 @@ pub struct AppGui {
     /// AF124 (Audit A5): the measured footer content height, set by the
     /// bottom panel each frame; the brass footer rule anchors to it.
     pub status_h: f32,
+    /// AF124 (Project-Icons): the in-memory project-art store (textures,
+    /// failure cooldowns, queue bookkeeping). No disk cache exists.
+    pub icon_store: crate::project_icons::IconStore,
+    /// AF124: request generation of the effective artwork policy (edition +
+    /// offline + load_project_icons). Bumped when any part changes: queued
+    /// work stops, active completions are rejected, cached textures reset.
+    pub icon_gen: u64,
+    icon_policy_key: (String, bool, bool),
     /// value of [ui] scale currently applied via egui zoom_factor
     pub applied_scale: f32,
     /// value of [ui] theme currently applied via egui's theme preference
@@ -1477,6 +1485,9 @@ impl AppGui {
             skin_on: false,
             content_margin: 0.0,
             status_h: 0.0,
+            icon_store: crate::project_icons::IconStore::default(),
+            icon_gen: 0,
+            icon_policy_key: (String::new(), false, false),
             applied_scale: -1.0,
             applied_theme: None,
             scanning: false,
@@ -1610,6 +1621,9 @@ impl AppGui {
             skin_on: false,
             content_margin: 0.0,
             status_h: 0.0,
+            icon_store: crate::project_icons::IconStore::default(),
+            icon_gen: 0,
+            icon_policy_key: (String::new(), false, false),
             applied_scale: -1.0,
             applied_theme: None,
             scanning: false,
@@ -2242,6 +2256,31 @@ impl AppGui {
                     self.push_log(format!("FAILED search {query}: {msg}"));
                 }
             }
+            Ev::ProjectIcon {
+                ident,
+                gen,
+                rev,
+                image,
+            } => {
+                // AF124 (Project-Icons): accepted only for the CURRENT policy
+                // generation; a superseded completion never touches the
+                // store, and an icon failure resets no operation state.
+                let current = self.icon_gen();
+                let key = ident.cache_key();
+                self.icon_store.queued.remove(&key);
+                self.icon_store.in_flight.remove(&key);
+                match image {
+                    Ok(img) => {
+                        if self
+                            .icon_store
+                            .insert_ready(&ident, &rev, gen, current, img, ctx)
+                        {
+                            ctx.request_repaint();
+                        }
+                    }
+                    Err(_) => self.icon_store.note_failure(&ident, &rev, gen, current),
+                }
+            }
             Ev::ChangelogDone { key, title, text } => {
                 let _ = key;
                 self.changelog = Some(ChangelogView {
@@ -2755,6 +2794,83 @@ impl AppGui {
         for c in cmds {
             self.send(c);
         }
+    }
+
+    /// AF124 (Project-Icons): the CURRENT artwork policy generation. Any
+    /// change (edition, offline, load_project_icons) bumps it, drops the
+    /// queued bookkeeping and clears cached textures (a different edition is
+    /// a different identity).
+    pub fn icon_gen(&mut self) -> u64 {
+        let key = (
+            self.cfg.app.flavor.label().to_string(),
+            self.cfg.network.offline,
+            self.cfg.network.load_project_icons,
+        );
+        if key != self.icon_policy_key {
+            self.icon_policy_key = key;
+            self.icon_gen += 1;
+            self.icon_store.invalidate_older();
+            self.icon_store.clear_textures();
+        }
+        self.icon_gen
+    }
+
+    /// AF124: one renderable slot for a row. Returns the ready texture when
+    /// the identity's art is cached; otherwise (within the queue budget,
+    /// deduplicated, respecting the effective saved policy and offline flag)
+    /// enqueues the resolve job and leaves the neutral initials slot. The
+    /// local declared art is always eligible; provider thumbnails only with
+    /// `load_project_icons` on.
+    pub fn project_icon_slot(
+        &mut self,
+        provider: &str,
+        external_id: &str,
+        icon_url: Option<&str>,
+        folders: &[String],
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<egui::TextureHandle> {
+        use crate::project_icons::IconIdent;
+        let ident = IconIdent {
+            provider: provider.to_string(),
+            external_id: external_id.to_string(),
+        };
+        let net_ok = self.cfg.network.load_project_icons && !self.cfg.network.offline;
+        let url = icon_url
+            .filter(|_| net_ok)
+            .filter(|u| addons_forever_core::icons::provider_image_allowed(provider, u))
+            .map(|u| u.to_string());
+        let dirs: Vec<std::path::PathBuf> = match (&self.cfg.app.addons_dir, url.is_none()) {
+            (Some(root), true) => folders
+                .iter()
+                .map(|f| std::path::Path::new(root.as_str()).join(f))
+                .filter(|p| p.is_dir())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let now = std::time::Instant::now();
+        if let Some(tex) = self.icon_store.texture_for(&ident) {
+            return Some(tex);
+        }
+        let rev = crate::project_icons::revision_of(url.as_deref(), &dirs);
+        if dirs.is_empty() && url.is_none() {
+            return None; // nothing to resolve: permanent neutral slot
+        }
+        let gen = self.icon_gen();
+        let key = ident.cache_key();
+        if self.icon_store.wants_request(&ident, &rev, now)
+            && !self.icon_store.queued.contains(&key)
+            && !self.icon_store.in_flight.contains_key(&key)
+            && self.icon_store.in_flight.len() + self.icon_store.queued.len() < 64
+        {
+            self.icon_store.queued.insert(key);
+            cmds.push(Cmd::LoadProjectIcon {
+                ident,
+                gen,
+                url,
+                local_dirs: dirs,
+            });
+        }
+        None
     }
 
     /// The flavor (edition) popup's items - one body for both the classic and

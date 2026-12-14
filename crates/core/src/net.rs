@@ -232,9 +232,136 @@ pub async fn download_to(
     Ok(written)
 }
 
+/// The image-only fetch path for real project artwork (the user-enabled
+/// `network.load_project_icons` setting). Deliberately SEPARATE from the
+/// provider/download permissions above:
+/// - a distinct narrow allowlist (exact host + provider path shape),
+/// - no redirects, short connect/total deadlines, no credentials/headers
+///   beyond the app user agent,
+/// - a hard streamed byte cap.
+///
+/// Adding a host here does NOT widen `ensure_allowed` (proven in tests).
+pub const IMAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Image-only host allowlist: exact hosts, each bound to a provider key whose
+/// metadata supplies the URL. The path shape is checked by
+/// `crate::icons::provider_image_allowed` at request build time.
+pub const IMAGE_HOSTS: &[&str] = &["media.forgecdn.net", "storage.tukui.org", "hub.wowup.io"];
+
+pub fn image_host_allowed(url: &str) -> bool {
+    let Some(host) = https_host(url) else {
+        return false;
+    };
+    IMAGE_HOSTS.iter().any(|h| *h == host)
+}
+
+/// The credential-free image client: 3 s connect, 8 s total, redirects off.
+pub fn build_image_client(user_agent: &str) -> reqwest::Client {
+    init_crypto();
+    reqwest::Client::builder()
+        .user_agent(user_agent.to_string())
+        .timeout(Duration::from_secs(8))
+        .connect_timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("build image client")
+}
+
+/// GET one tiny image. `provider` selects the path policy; the byte budget
+/// stops the stream the moment it is overrun. Returns nothing on a redirect,
+/// a non-success status, a non-image content type, or a wrong byte signature.
+pub async fn get_image(client: &reqwest::Client, provider: &str, url: &str) -> Result<Vec<u8>> {
+    if !image_host_allowed(url) || !crate::icons::provider_image_allowed(provider, url) {
+        return Err(Error::Blocked {
+            host: reqwest::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_string()))
+                .unwrap_or_else(|| url.to_string()),
+        });
+    }
+    let resp = client.get(url).send().await?;
+    if !resp.status().is_success() {
+        return Err(Error::provider(
+            "image",
+            format!("GET {url} -> {}", resp.status()),
+        ));
+    }
+    if let Some(ct) = resp.headers().get(reqwest::header::CONTENT_TYPE) {
+        let ct = ct.to_str().unwrap_or("");
+        if !(ct.starts_with("image/") || ct.eq_ignore_ascii_case("application/octet-stream")) {
+            return Err(Error::provider(
+                "image",
+                format!("{url}: not an image ({ct})"),
+            ));
+        }
+    }
+    if let Some(len) = resp.content_length() {
+        if len > IMAGE_MAX_BYTES {
+            return Err(Error::provider(
+                "image",
+                format!("{url}: {len} bytes exceeds the image cap"),
+            ));
+        }
+    }
+    use futures::StreamExt;
+    let mut stream = resp.bytes_stream();
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if body.len() + chunk.len() > IMAGE_MAX_BYTES as usize {
+            return Err(Error::provider(
+                "image",
+                format!("{url}: exceeded the image cap"),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    // the byte signature must match an accepted raster (content-type can lie)
+    let ok = body.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
+        || body.starts_with(b"\xff\xd8")
+        || body.starts_with(b"GIF8");
+    if !ok {
+        return Err(Error::provider(
+            "image",
+            format!("{url}: unrecognised byte signature"),
+        ));
+    }
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_hosts_stay_out_of_the_general_allowlist() {
+        // the Project-Icons contract, proven the other way round: an
+        // image-only host is REFUSED by the general downloader...
+        assert!(image_host_allowed(
+            "https://media.forgecdn.net/avatars/1/2/3.png"
+        ));
+        assert!(image_host_allowed("https://storage.tukui.org/ElvUI.jpg"));
+        assert!(ensure_allowed("https://media.forgecdn.net/avatars/1/2/3.png", &[]).is_err());
+        assert!(ensure_allowed("https://storage.tukui.org/ElvUI.jpg", &[]).is_err());
+        // ...while hub.wowup.io (shared API host) still needs the IMAGE path
+        // policy in icons::provider_image_allowed, not just host membership.
+        assert!(image_host_allowed("https://hub.wowup.io/img/addons/x.png"));
+        // the shared hub API host passes the HOST gate, but the image path
+        // policy still refuses non-/img/ URLs (the actual request check in
+        // get_image runs BOTH gates)
+        assert!(crate::icons::provider_image_allowed(
+            "hub",
+            "https://hub.wowup.io/img/addons/x.png"
+        ));
+        assert!(!crate::icons::provider_image_allowed(
+            "hub",
+            "https://hub.wowup.io/api/addons"
+        ));
+        assert!(!image_host_allowed("https://media.forgecdn.net.evil/x.png"));
+        assert!(!image_host_allowed(
+            "http://media.forgecdn.net/avatars/x.png"
+        ));
+    }
 
     #[test]
     fn allowlist() {

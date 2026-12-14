@@ -1105,12 +1105,15 @@ fn addons_tab_inner(
                     // read as text, rendered from the SAME badge state the
                     // glyphs used (zero new state)
                     let chip_w = crate::design::col::BADGE_CHIP;
-                    // ARC-124: the mockup's framed category-icon lane (01:
-                    // icon 42 between the checkbox and the name) - the skin's
+                    // ARC-124 / AF124 (Audit C1): the framed art lane (01:
+                    // 42 pt between the checkbox and the name), the skin's
                     // Comfortable rows only, so the classic layout (and its
-                    // pixel probes) stay byte-identical. The store carries no
-                    // addon category, so the slot shows the guide's stable
-                    // generic art (the backpack): no lookups, no exceptions.
+                    // pixel probes) stay byte-identical. CONTENT IS THE
+                    // ADDON'S OWN: the resolved project image (approved
+                    // provider thumbnail or the addon's declared local art,
+                    // by identity, shared with Discover) - neutral initials
+                    // only while unresolved. The literal "backpack" row slot
+                    // is retired; no static project-to-image mapping exists.
                     let skin_lane = if app.skin_on && !compact {
                         row_height_at(crate::skin::geom::ROW_ICON_LANE, app.cfg.ui.scale)
                     } else {
@@ -1124,7 +1127,20 @@ fn addons_tab_inner(
                                 egui::pos2(cell.min.x + skin_lane * 0.5, cell.center().y),
                                 egui::vec2(isz, isz),
                             );
-                            crate::skin::ctl::slot_frame(ui, slot, "backpack");
+                            let tex = app.project_icon_slot(
+                                a.provider.as_str(),
+                                &a.external_id,
+                                a.icon_url.as_deref(),
+                                &a.folders,
+                                &mut cmds,
+                            );
+                            crate::skin::ctl::project_art_slot(
+                                ui,
+                                slot,
+                                tex.as_ref(),
+                                &a.name,
+                                3.0,
+                            );
                             ui.add_space(skin_lane);
                         }
                         ui.vertical(|ui| {
@@ -3291,10 +3307,11 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         }
         let dcol = d.sort_col;
         let dasc = d.sort_dir;
+        let d_searching = d.searching;
         let mut dsort: Option<usize> = None;
         ui.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
         ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
-        if items.is_empty() && !d.searching {
+        if items.is_empty() && !d_searching {
             let mut cta_search: Option<String> = None;
             if skin {
                 let panel = ui.available_rect_before_wrap();
@@ -3438,7 +3455,25 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 });
             }
         }
-        if !items.is_empty() || d.searching {
+        // AF124 (Project-Icons): resolve artwork for the visible results and
+        // enqueue their (capped, deduplicated) load requests here - `d` is
+        // fully consumed, so the store/config mutation cannot collide with
+        // it. The table body then only reads the ready map (identity -> the
+        // addon's own image, or the neutral initials slot while unresolved).
+        let mut icon_tex: std::collections::HashMap<String, Option<egui::TextureHandle>> =
+            std::collections::HashMap::new();
+        for it in items.iter() {
+            let key = format!("{}:{}", it.provider.as_str(), it.external_id);
+            let tex = app.project_icon_slot(
+                it.provider.as_str(),
+                &it.external_id,
+                it.icon_url.as_deref(),
+                &[],
+                &mut cmds,
+            );
+            icon_tex.insert(key, tex);
+        }
+        if !items.is_empty() || d_searching {
             const DISCOVER_INSTALL_W: f32 = 110.0;
             const DISCOVER_MIN: [f32; 5] = [150.0, 80.0, 52.0, 62.0, 60.0];
             if app.discover_cols.is_empty() {
@@ -3610,20 +3645,61 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                             let key = format!("{}:{}", it.provider.as_str(), it.external_id);
                             let is_installed = installed.contains(&key);
                             row.col(|ui| {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(&it.name).strong())
-                                        .truncate()
-                                        .selectable(false),
-                                );
-                                if let Some(desc) =
-                                    it.description.as_deref().filter(|s| !s.is_empty())
-                                {
-                                    ui.add(
-                                        egui::Label::new(egui::RichText::new(desc).small().weak())
+                                // AF124 (Audit C1 / D4): the result row shows
+                                // the SAME identity art as My Addons - a 48 pt
+                                // framed image lane at desktop widths, the
+                                // project's own thumbnail, initials while
+                                // unresolved, and NO artwork column at all in
+                                // the cramped band (the row then reads like
+                                // the compact My Addons rows).
+                                let cell = ui.max_rect();
+                                let show_lane = app.skin_on && cell.width() >= 190.0;
+                                let lane_w = 48.0 + 8.0;
+                                let tex = if show_lane {
+                                    icon_tex.get(&key).cloned().flatten()
+                                } else {
+                                    None
+                                };
+                                ui.horizontal(|ui| {
+                                    if show_lane {
+                                        let isz = 48.0;
+                                        let slot = egui::Rect::from_center_size(
+                                            egui::pos2(
+                                                ui.cursor().min.x + isz * 0.5,
+                                                cell.center().y,
+                                            ),
+                                            egui::vec2(isz, isz),
+                                        );
+                                        crate::skin::ctl::project_art_slot(
+                                            ui,
+                                            slot,
+                                            tex.as_ref(),
+                                            &it.name,
+                                            2.0,
+                                        );
+                                        ui.add_space(lane_w);
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&it.name).strong(),
+                                            )
                                             .truncate()
                                             .selectable(false),
-                                    );
-                                }
+                                        );
+                                        if let Some(desc) =
+                                            it.description.as_deref().filter(|s| !s.is_empty())
+                                        {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(desc).small().weak(),
+                                                )
+                                                .truncate()
+                                                .selectable(false),
+                                            );
+                                        }
+                                    });
+                                });
                             });
                             row.col(|ui| {
                                 ui.add(
@@ -3870,15 +3946,17 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
             }
         }
         if let Some(col) = dsort {
-            if d.sort_col == col {
-                d.sort_dir = !d.sort_dir;
+            // AF124: written through app.discover directly (the `d` helper
+            // borrow ends before the table so icon requests may use `app`)
+            if app.discover.sort_col == col {
+                app.discover.sort_dir = !app.discover.sort_dir;
             } else {
-                d.sort_col = col;
-                d.sort_dir = col == 0 || col == 1;
+                app.discover.sort_col = col;
+                app.discover.sort_dir = col == 0 || col == 1;
             }
             // AF-P3-b spec 7: persist (own keys, same worker path as the
             // addons-table sort); collected here, sent after the borrow ends.
-            dsort_save = Some((d.sort_col, d.sort_dir));
+            dsort_save = Some((app.discover.sort_col, app.discover.sort_dir));
         }
     }
 
@@ -3919,7 +3997,8 @@ pub fn settings_dirty_count(form: &AppConfig, saved: &AppConfig) -> usize {
     n += (form.network.curse_api_key != saved.network.curse_api_key) as usize
         + (form.network.github_token != saved.network.github_token) as usize
         + (form.network.wago_api_key != saved.network.wago_api_key) as usize
-        + (form.network.offline != saved.network.offline) as usize;
+        + (form.network.offline != saved.network.offline) as usize
+        + (form.network.load_project_icons != saved.network.load_project_icons) as usize;
     n += (form.ui.theme != saved.ui.theme) as usize
         + (form.ui.scale != saved.ui.scale) as usize
         + (form.ui.minimize_to_tray != saved.ui.minimize_to_tray) as usize
@@ -4881,6 +4960,31 @@ fn sg_providers(_app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
             "Offline mode (never touch the network)",
         )
         .on_hover_text("Browse cached state only; no requests at all");
+    }
+    // AF124 (Project-Icons): the image opt-in. OFF by default (a previously
+    // unseen key); nothing is fetched until Save, and Offline mode always
+    // wins. Local declared artwork never needs this.
+    if skin {
+        sk_cb(
+            ui,
+            &mut s.form.network.load_project_icons,
+            "Load project icons online",
+            Some(
+                "Fetch the addon's own thumbnail from its provider image host \
+                 (small images, no other data leaves the app); installs keep \
+                 working without it",
+            ),
+        );
+    } else {
+        ui.checkbox(
+            &mut s.form.network.load_project_icons,
+            "Load project icons online",
+        )
+        .on_hover_text(
+            "Fetch the addon's own thumbnail from its provider image host \
+             (small images, no other data leaves the app); installs keep \
+             working without it",
+        );
     }
 }
 fn sg_interface(_app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {

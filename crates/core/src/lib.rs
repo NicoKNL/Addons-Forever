@@ -8,6 +8,7 @@ pub mod fingerprint;
 /// Test-support: nothing here is used by the shipped app.
 pub mod fixture;
 pub mod flavor;
+pub mod icons;
 pub mod net;
 pub mod providers;
 pub mod store;
