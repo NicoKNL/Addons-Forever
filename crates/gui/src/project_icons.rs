@@ -72,6 +72,11 @@ pub struct IconStore {
 }
 
 impl IconStore {
+    #[cfg(test)]
+    pub fn is_empty_marker(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn clear_textures(&mut self) {
         self.entries.clear();
         self.order.clear();

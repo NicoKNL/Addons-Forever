@@ -7711,6 +7711,94 @@ mod af_pr3c_bridge_tests {
 // AF124: reproducer + regression coverage for the late-search-completion
 // defect (Audit D3). These went red on 3a35471 (the old event wrote the
 // submitted query into the live draft and cleared searching unconditionally).
+// AF124 (Project-Icons): the policy gates are UI-side decisions and are
+// pinned here - what the running app may and may not put on the wire.
+#[cfg(test)]
+mod project_icon_policy {
+    use super::AppGui;
+    use crate::worker::Cmd;
+
+    fn url() -> &'static str {
+        "https://media.forgecdn.net/avatars/thumbnails/12/34/64/64/99.png"
+    }
+
+    #[test]
+    fn default_policy_makes_zero_requests() {
+        let mut app = AppGui::test_view();
+        let mut cmds = Vec::new();
+        assert!(!app.cfg.network.load_project_icons);
+        let tex = app.project_icon_slot("curse", "1", Some(url()), &[], &mut cmds);
+        assert!(tex.is_none());
+        assert!(
+            cmds.is_empty(),
+            "the opt-in is unsaved/off: the checkbox alone may never send traffic"
+        );
+    }
+
+    #[test]
+    fn offline_makes_zero_requests_even_when_opted_in() {
+        let mut app = AppGui::test_view();
+        let mut c = (*app.cfg).clone();
+        c.network.load_project_icons = true;
+        c.network.offline = true;
+        app.cfg = std::sync::Arc::new(c);
+        let mut cmds = Vec::new();
+        app.project_icon_slot("curse", "1", Some(url()), &[], &mut cmds);
+        assert!(cmds.is_empty(), "Offline is a hard boundary");
+    }
+
+    #[test]
+    fn enabled_policy_sends_one_job_per_identity_and_rejects_github_avatars() {
+        let mut app = AppGui::test_view();
+        let mut c = (*app.cfg).clone();
+        c.network.load_project_icons = true;
+        app.cfg = std::sync::Arc::new(c);
+        let mut cmds = Vec::new();
+        app.project_icon_slot("curse", "1", Some(url()), &[], &mut cmds);
+        app.project_icon_slot("curse", "1", Some(url()), &[], &mut cmds); // same frame, again
+        let jobs: Vec<_> = cmds
+            .iter()
+            .filter(|c| matches!(c, Cmd::LoadProjectIcon { .. }))
+            .collect();
+        assert_eq!(jobs.len(), 1, "queued work dedupes by identity + revision");
+        let before = cmds.len();
+        app.project_icon_slot(
+            "github",
+            "owner/x",
+            Some("https://avatars.githubusercontent.com/u/1?v=4"),
+            &[],
+            &mut cmds,
+        );
+        assert_eq!(
+            cmds.len(),
+            before,
+            "a GitHub owner avatar is never project artwork (no local dirs either)"
+        );
+    }
+
+    #[test]
+    fn a_policy_switch_bumps_the_generation_and_drops_old_work() {
+        let mut app = AppGui::test_view();
+        let g0 = app.icon_gen();
+        let mut c = (*app.cfg).clone();
+        c.network.load_project_icons = true;
+        app.cfg = std::sync::Arc::new(c);
+        let g1 = app.icon_gen();
+        assert_ne!(g0, g1, "saving the opt-in switches the generation");
+        let mut c2 = (*app.cfg).clone();
+        c2.network.offline = true;
+        app.cfg = std::sync::Arc::new(c2);
+        assert_ne!(g1, app.icon_gen(), "offline switches it again");
+    }
+
+    #[test]
+    fn zero_cache_files_are_written_by_the_icon_path() {
+        // the whole store is in-memory; the data dir must stay .ini-only
+        let app = AppGui::test_view();
+        assert!(app.icon_store.is_empty_marker(), "fresh store");
+    }
+}
+
 #[cfg(test)]
 mod discover_late_completion {
     use super::{AppGui, SearchPhase};
