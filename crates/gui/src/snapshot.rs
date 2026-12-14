@@ -566,17 +566,35 @@ fn out_dir() -> String {
 }
 
 fn snap(name: &str, tab: Tab, size: [f32; 2], ppp: f32, dark: bool) {
+    snap_zoom(name, tab, size, ppp, dark, 1.0);
+}
+
+/// The APP-zoom axis (cfg.ui.scale) is separate from the OS display scale
+/// (ppp): this capture pins ppp and drives the in-app zoom.
+fn snap_zoom(name: &str, tab: Tab, size: [f32; 2], ppp: f32, dark: bool, zoom: f32) {
     std::fs::create_dir_all(out_dir()).ok();
     let mut app = fixture_app(tab);
     app.tab = tab;
-    let (w, h, buf) = render(&mut app, size, ppp, dark);
+    let mut c = (*app.cfg).clone();
+    c.ui.scale = zoom;
+    app.cfg = std::sync::Arc::new(c);
+    let mut pre = |app: &mut AppGui, ctx: &egui::Context| {
+        // the production path: `ui()` applies the zoom factor itself
+        app.apply_scale(ctx);
+    };
+    // the WINDOW physical size stays fixed (as a real resize-free zoom does);
+    // the zoom therefore shrinks the logical point budget (1440 pt at zoom
+    // 2.5 => 576 pt of layout room)
+    let logical = [size[0] / zoom, size[1] / zoom];
+    let (w, h, buf) = render_inner_ex(&mut app, logical, ppp, dark, false, None, Some(&mut pre));
     let path = format!(
-        "{}/{}-{}x{}-p{}.png",
+        "{}/{}-{}x{}-p{}-z{}.png",
         out_dir(),
         name,
         size[0] as i32,
         size[1] as i32,
-        ppp
+        ppp,
+        zoom
     );
     write_png(&path, w, h, &buf);
     eprintln!("snapshot: {path}");
@@ -740,6 +758,13 @@ fn af124_snapshots() {
     snap("06-1280", Tab::Help, [1280.0, 860.0], 1.0, true);
     snap("01-scale150", Tab::Addons, [1440.0, 1040.0], 1.5, true);
     snap("01-scale200", Tab::Addons, [1440.0, 1040.0], 2.0, true);
+    // the full OS display-scale ladder (100/125/150/175/200)
+    snap("01-scale125", Tab::Addons, [1440.0, 1040.0], 1.25, true);
+    snap("01-scale175", Tab::Addons, [1440.0, 1040.0], 1.75, true);
+    // the app-zoom axis SEPARATELY (cfg.ui.scale at ppp 1): the extremes
+    // 0.5 and 2.5 reflow, the chrome stays in the window
+    snap_zoom("01-zoom05", Tab::Addons, [1440.0, 1040.0], 1.0, true, 0.5);
+    snap_zoom("01-zoom25", Tab::Addons, [1440.0, 1040.0], 1.0, true, 2.5);
     snap("04-scale150", Tab::Settings, [1440.0, 1040.0], 1.5, true);
     snap("05-scale150", Tab::Log, [1440.0, 1040.0], 1.5, true);
     snap("08-scale150", Tab::Addons, [820.0, 540.0], 1.5, true);

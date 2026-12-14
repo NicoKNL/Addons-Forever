@@ -3460,35 +3460,54 @@ impl AppGui {
                 let corner = 56.0 * ((ui.available_width() + 2.0 * self.content_margin) / 1536.0)
                     .clamp(0.42, 0.94)
                     + 8.0;
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(corner);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(ver).color(crate::skin::ink::FOLDER).small(),
-                        )
-                        .selectable(false),
-                    );
-                    ui.add_space(4.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new("Addons Forever")
-                                .color(crate::skin::ink::GOLD)
-                                .strong(),
-                        )
-                        .selectable(false),
-                    );
-                    let crest = tabs::row_height_at(crate::skin::geom::FOOT_ICON, scale) * 0.85;
-                    // RTL: the globe sits at the right of the space left for
-                    // it (immediately left of the version + name labels above)
-                    let avail = ui.available_rect_before_wrap();
-                    let slot = egui::Rect::from_min_size(
-                        egui::pos2(avail.max.x - crest, avail.center().y - crest / 2.0),
-                        egui::vec2(crest, crest),
-                    );
-                    let tex = crate::skin::textures(ui.ctx());
-                    tex.paint_icon(ui.painter(), slot, "globe", egui::Color32::WHITE);
-                    ui.advance_cursor_after_rect(slot);
-                });
+                // AF124 (pass 6): measure the whole branding cluster and SKIP
+                // it when the row has no overflow-free room for it (the left
+                // facts own the space) - at extreme app zoom (a 576 pt logical
+                // width) the wordmark used to paint over the clock text.
+                let crest = tabs::row_height_at(crate::skin::geom::FOOT_ICON, scale) * 0.85;
+                let measure = |s: &str, st: &egui::TextStyle| -> f32 {
+                    let fid = st.resolve(ui.style());
+                    ui.painter()
+                        .layout_no_wrap(s.to_string(), fid, egui::Color32::PLACEHOLDER)
+                        .rect
+                        .width()
+                };
+                let brand_w = corner
+                    + crest
+                    + 4.0
+                    + measure("Addons Forever", &egui::TextStyle::Body) * 1.06
+                    + 4.0
+                    + measure(&ver, &egui::TextStyle::Small);
+                if ui.available_width() >= brand_w + 8.0 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(corner);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(ver).color(crate::skin::ink::FOLDER).small(),
+                            )
+                            .selectable(false),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("Addons Forever")
+                                    .color(crate::skin::ink::GOLD)
+                                    .strong(),
+                            )
+                            .selectable(false),
+                        );
+                        // RTL: the globe sits at the right of the space left
+                        // for it (immediately left of the version + name)
+                        let avail = ui.available_rect_before_wrap();
+                        let slot = egui::Rect::from_min_size(
+                            egui::pos2(avail.max.x - crest, avail.center().y - crest / 2.0),
+                            egui::vec2(crest, crest),
+                        );
+                        let tex = crate::skin::textures(ui.ctx());
+                        tex.paint_icon(ui.painter(), slot, "globe", egui::Color32::WHITE);
+                        ui.advance_cursor_after_rect(slot);
+                    });
+                }
             }
         });
         // AF-UX3b spec 5: Done badges age out on this clock; failures never

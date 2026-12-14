@@ -9316,6 +9316,25 @@ mod af_pr3a_tests {
             log_copy_request(&std::collections::VecDeque::new()).expect("empty copy");
         assert_eq!(text, "");
         assert_eq!(confirm, "log copied to clipboard (0 lines)");
+
+        // AF124 (Acceptance 2): the RAW copy preserves wrapped, UNSTAMPED and
+        // DUPLICATE messages exactly (the copy is the whole visible log, byte
+        // for byte - no de-duplication, no stamp rewriting, no unwrapping).
+        let messy: Vec<String> = [
+            "addons-forever 0.4.0 starting", // unstamped (GUI push_log line)
+            "[12:25:47] 11 update(s) available",
+            "[12:25:47] 11 update(s) available", // duplicate
+            "one very long line that the Log tab wraps at the panel edge but stores as a single physical line",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (text, confirm) = log_copy_request(&messy.iter().cloned().collect()).expect("copy");
+        assert_eq!(text, messy.join("\n"), "raw copy is byte-for-byte");
+        assert_eq!(
+            confirm, "log copied to clipboard (4 lines)",
+            "duplicates count"
+        );
     }
 
     #[test]
