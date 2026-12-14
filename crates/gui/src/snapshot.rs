@@ -587,14 +587,19 @@ fn snap_zoom(name: &str, tab: Tab, size: [f32; 2], ppp: f32, dark: bool, zoom: f
     // 2.5 => 576 pt of layout room)
     let logical = [size[0] / zoom, size[1] / zoom];
     let (w, h, buf) = render_inner_ex(&mut app, logical, ppp, dark, false, None, Some(&mut pre));
+    let zoom_tag = if (zoom - 1.0).abs() < 0.001 {
+        String::new()
+    } else {
+        format!("-z{zoom}")
+    };
     let path = format!(
-        "{}/{}-{}x{}-p{}-z{}.png",
+        "{}/{}-{}x{}-p{}{}.png",
         out_dir(),
         name,
         size[0] as i32,
         size[1] as i32,
         ppp,
-        zoom
+        zoom_tag
     );
     write_png(&path, w, h, &buf);
     eprintln!("snapshot: {path}");
