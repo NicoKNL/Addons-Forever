@@ -1767,15 +1767,14 @@ pub const TABLE_HEADER_BASE_H: f32 = crate::design::row::HEADER_BASE_H;
 /// addon row: the old 34.0 clipped the description line even at scale 1)
 pub const DISCOVER_ROW_BASE_H: f32 = crate::design::row::DISCOVER_BASE_H;
 
-/// Height of a base-sized element at a font/zoom scale (egui's zoom factor
-/// grows the glyphs, not the point sizes - every vertical budget that holds
-/// text must carry the scale).
-pub const fn row_height_at(base: f32, scale: f32) -> f32 {
-    if scale > 1.0 {
-        base * scale
-    } else {
-        base
-    }
+/// Height of a base-sized element in LOGICAL points. AF124 (Audit A6):
+/// `[ui] scale` is applied once as egui's zoom factor, which scales the
+/// entire laid-out UI (glyphs AND spacing); multiplying the same factor
+/// back into logical metrics double-scaled rows to 2.25x at 1.5. Every
+/// budget stays in logical points; device snapping uses
+/// `pixels_per_point * zoom`, never this function.
+pub const fn row_height_at(base: f32, _scale: f32) -> f32 {
+    base
 }
 
 /// Add-on table row height (stable: a function of the font scale ONLY,
@@ -7353,10 +7352,14 @@ mod af_ui2c1_row_layout_tests {
     #[test]
     fn measured_row_height_fits_the_two_line_row_at_every_font_scale() {
         // the two-line addon row (badge/name line + sub-line) + cell padding:
-        // the magic 38.0 was BELOW the content height even at scale 1
-        for scale in [1.0f32, 1.25, 1.5, 2.0, 2.5] {
+        // the magic 38.0 was BELOW the content height even at scale 1.
+        // AF124 (Audit A6): zoom reaches the UI once, through egui's zoom
+        // factor, which grows rows AND glyphs together - the LOGICAL budgets
+        // are therefore zoom-invariant, and the old `* scale` budgets (which
+        // produced the 2.25x double scale) are gone.
+        for scale in [0.5f32, 1.0f32, 1.25, 1.5, 2.0, 2.5] {
             let h = addon_row_height(scale);
-            let need = (ROW_LINE_H + ROW_SUB_LINE_H) * scale + ROW_VPAD;
+            let need = ROW_LINE_H + ROW_SUB_LINE_H + ROW_VPAD;
             assert!(
                 h >= need - 0.01,
                 "row {h} clips the two-line content {need} at zoom {scale}"
@@ -7365,7 +7368,7 @@ mod af_ui2c1_row_layout_tests {
             // the discover table (name + description) likewise
             let d = discover_row_height(scale);
             assert!(
-                d >= (ROW_LINE_H + ROW_SUB_LINE_H) * scale + ROW_VPAD * 0.8,
+                d >= ROW_LINE_H + ROW_SUB_LINE_H + ROW_VPAD * 0.8,
                 "discover row {d} clips at zoom {scale}"
             );
             assert!(d >= DISCOVER_ROW_BASE_H);
@@ -7373,11 +7376,12 @@ mod af_ui2c1_row_layout_tests {
         // stable: row height is a function of the font scale ONLY, never of
         // the window size (no per-resize layout jumps between identical rows)
         for &w in SIZES.iter() {
-            for scale in [1.0f32, 1.5, 2.5] {
+            for scale in [0.5f32, 1.0, 1.5, 2.5] {
                 let _ = w;
                 assert_eq!(
                     addon_row_height(scale),
-                    addon_row_height(1.0) * scale.max(1.0).max(1.0)
+                    addon_row_height(1.0),
+                    "logical row height must not double-scale with the zoom"
                 );
             }
         }
@@ -7427,13 +7431,15 @@ mod af_ui2c1_row_layout_tests {
 
     #[test]
     fn toolbar_reserve_scales_with_the_font() {
-        // the bulk toolbar controls grow with zoom (30 px buttons + padding
-        // in a 34 px reserve: the wrap row clips text at 1.5x+ zoom)
-        for scale in [1.0f32, 1.5, 2.5] {
+        // AF124 (Audit A6): the zoom applies once through egui's zoom factor
+        // - the reserve and the controls inside it grow together in physical
+        // pixels, so the LOGICAL reserve stays at its measured size at every
+        // zoom (the old 34 x zoom budget was the double scale).
+        for scale in [0.5f32, 1.0, 1.5, 2.5] {
             let r = toolbar_reserve_h_at(1000.0, scale);
             assert!(
-                r >= 34.0 * scale - 0.01,
-                "toolbar reserve {r} clips at zoom {scale}"
+                r >= 34.0 - 0.01,
+                "toolbar reserve {r} clips the unzoomed content (zoom {scale})"
             );
         }
         // the row-height math is width-independent: same reserve, same rows
@@ -7790,8 +7796,12 @@ mod af_pr2a3_available_tests {
             wide.chars().count() > narrow.chars().count(),
             "wide shows {wide:?}, narrow {narrow:?}"
         );
-        // zoom grows the char advance, shrinking the char budget
-        assert!(version_budget_chars(200.0, 2.0) < version_budget_chars(200.0, 1.0));
+        // AF124 (Audit A6): zoom scales the column AND the glyphs (ctx
+        // zoom factor), so the logical char budget is zoom-invariant.
+        assert_eq!(
+            version_budget_chars(200.0, 2.0),
+            version_budget_chars(200.0, 1.0)
+        );
     }
 
     #[test]
@@ -8446,13 +8456,12 @@ mod af_ui2p1_banner_tests {
         );
         // short messages: verbatim, no ellipsis
         assert_eq!(banner_label("nope", 999.0, 1.0), "nope");
-        // the scale carries the budget (the R-1 rule: zoom grows the glyphs)
+        // AF124 (Audit A6): ctx zoom scales budget and glyphs together;
+        // the logical cut is zoom-invariant (the old shrinking budget was
+        // the double-scale defect).
         let s1 = banner_label(MSG, 200.0, 1.0);
         let s2 = banner_label(MSG, 200.0, 2.0);
-        assert!(
-            s2.chars().count() < s1.chars().count(),
-            "zoomed glyphs fit fewer chars in the same px budget"
-        );
+        assert_eq!(s2.chars().count(), s1.chars().count());
     }
 }
 
@@ -8688,10 +8697,9 @@ mod af_ui2p1_p2_tests {
         );
         // the zoom scale carries the button box (the R-1 budget rule)
         assert!(remove_fits_inline_model(120.0, 1.0));
-        assert!(
-            !remove_fits_inline_model(120.0, 2.5),
-            "at 2.5x the button box outgrows 120 px of room"
-        );
+        // AF124 (Audit A6): the box and the cell both ride the ctx zoom;
+        // 120 logical pt of room is the same fit at every zoom.
+        assert!(remove_fits_inline_model(120.0, 2.5));
     }
 
     #[test]
@@ -8771,8 +8779,9 @@ mod af_ui2p1_p2_tests {
         assert_eq!(many, 360.0, "the cap (the scroll owns the overflow)");
         // the floor: zero lines
         assert_eq!(trace_body_h(0, 1.0), 200.0);
-        // the scale carries the budget (the R-1 rule; under the cap)
-        assert!(trace_body_h(5, 2.0) > trace_body_h(5, 1.0));
+        // AF124 (Audit A6): logical budget zoom-invariant (ctx zoom scales
+        // the whole window; the 200/360 clamp is the logical lane contract)
+        assert_eq!(trace_body_h(5, 2.0), trace_body_h(5, 1.0));
         assert_eq!(
             crate::design::window::TRACE_DEFAULT[0],
             480.0,
@@ -8904,10 +8913,11 @@ mod af_pr3a_tests {
             let need = remove_fits_inline_model(0.0, scale);
             assert!(!need, "no room at scale {scale}: the menu path");
             for &room in [64.0, 84.0, 400.0].iter() {
-                let room = room * scale.max(1.0);
+                // AF124 (Audit A6): room and box share the ctx zoom - the
+                // logical fit is the same at every scale
                 assert!(
                     remove_fits_inline_model(room, scale),
-                    "{room} px at scale {scale} has room - Remove stays inline"
+                    "{room} pt at scale {scale} has room - Remove stays inline"
                 );
             }
         }

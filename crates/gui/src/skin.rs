@@ -1121,12 +1121,11 @@ pub mod ctl {
         ui.painter().rect_filled(rect, 0.0, ink::ROW_EVEN);
     }
 
-    fn row_height_at(base: f32, scale: f32) -> f32 {
-        if scale > 1.0 {
-            base * scale
-        } else {
-            base
-        }
+    /// AF124 (Audit A6): `[ui] scale` reaches the UI through egui's zoom
+    /// factor (applied once, scaling glyphs and spacing together); metrics
+    /// stay logical.
+    fn row_height_at(base: f32, _scale: f32) -> f32 {
+        base
     }
 
     /// The selected-row band: the guide's `#504022 -> #302916` horizontal

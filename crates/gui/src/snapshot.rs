@@ -211,29 +211,11 @@ pub fn render_with(
     ctx.set_pixels_per_point(ppp);
 
     fn paint(app: &mut AppGui, ui: &mut egui::Ui, dialogs: bool) {
+        // AF124 (Audit G): the capture runs the app's OWN shell builder
+        // (backdrop, header band, tab strip + cluster, footer, tab body) -
+        // no reassembled copy that can drift from the running window.
         let skin = app.paint_vanilla_backdrop(ui);
-        let client_h = ui.available_rect_before_wrap().height();
-        let (top_frame, bottom_frame, central_frame) = app.shell_frames(ui.style(), skin, client_h);
-        egui::Panel::top("top").frame(top_frame).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                app.tab_bar(ui);
-                ui.add_space(12.0);
-                app.top_bar(ui);
-            });
-        });
-        egui::Panel::bottom("status")
-            .frame(bottom_frame)
-            .show(ui, |ui| {
-                app.status_bar(ui);
-            });
-        egui::CentralPanel::default()
-            .frame(central_frame)
-            .show(ui, |ui| {
-                app.render_tab(ui);
-            });
-        if dialogs {
-            app.dialogs(&ui.ctx().clone());
-        }
+        app.shell_panels(ui, skin, dialogs);
     }
 
     let input = || egui::RawInput {

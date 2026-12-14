@@ -1332,6 +1332,9 @@ pub struct AppGui {
     /// spans x 50-1390 at 1440; 08: 28 of 820). Set by the backdrop with
     /// the frame's width; the shell frames and the footer rule read it.
     pub content_margin: f32,
+    /// AF124 (Audit A5): the measured footer content height, set by the
+    /// bottom panel each frame; the brass footer rule anchors to it.
+    pub status_h: f32,
     /// value of [ui] scale currently applied via egui zoom_factor
     pub applied_scale: f32,
     /// value of [ui] theme currently applied via egui's theme preference
@@ -1473,6 +1476,7 @@ impl AppGui {
             busy: Default::default(),
             skin_on: false,
             content_margin: 0.0,
+            status_h: 0.0,
             applied_scale: -1.0,
             applied_theme: None,
             scanning: false,
@@ -1605,6 +1609,7 @@ impl AppGui {
             busy: Default::default(),
             skin_on: false,
             content_margin: 0.0,
+            status_h: 0.0,
             applied_scale: -1.0,
             applied_theme: None,
             scanning: false,
@@ -2662,8 +2667,7 @@ impl AppGui {
                     // compact band the well clamps to the remaining space,
                     // never over the tab strip
                     let need = 2.0 * pad + globe + 16.0 + text_w + 12.0 + arrow_w + 6.0;
-                    let want = need
-                        .max(crate::skin::geom::SELECTOR_W * (self.cfg.ui.scale * 0.6).min(1.0));
+                    let want = need.max(crate::skin::geom::SELECTOR_W);
                     let area = ui.available_rect_before_wrap();
                     let w = want.min(area.width().max(want * 0.5));
                     let roomy = w >= need; // the globe lane only when it fits
@@ -3498,10 +3502,9 @@ impl AppGui {
                 let checked = self.tab == *tab;
                 // the Lora Bold tab face at the guide's size, scaled by the
                 // user zoom like the measured control heights
-                let font_i = egui::FontId {
-                    size: font.size * scale,
-                    ..font.clone()
-                };
+                // AF124 (Audit A6): the ctx zoom scales the whole strip;
+                // the tab face rides its logical measured size once.
+                let font_i = font.clone();
                 let text_w = ui
                     .fonts_mut(|f| {
                         f.layout_no_wrap(label.to_string(), font_i.clone(), egui::Color32::WHITE)
@@ -3584,7 +3587,7 @@ impl AppGui {
                     );
                 }
                 if i + 1 < labels.len() {
-                    ui.add_space(crate::skin::geom::TAB_GAP * scale);
+                    ui.add_space(crate::skin::geom::TAB_GAP);
                 }
             }
         });
@@ -3592,14 +3595,16 @@ impl AppGui {
 
     /// ARC-124: the shell's three panel frames. Classic: the untouched
     /// defaults. With the skin up: transparent fills (the backdrop is the
-    /// art), the guide's content inset on every horizontal edge, and the
-    /// title/footer bands as outer margins at the mockup fractions. Shared
+    /// art), the guide's content inset on every horizontal edge. The
+    /// vertical bands are NOT frame margins: egui's `Margin` is an i8 and
+    /// saturated at 127 pt on tall windows (AF124, Audit A5) - the bands
+    /// ride `shell_bands` as measured f32 space inside the panels. Shared
     /// by `ui` and the dev snapshot renderer so the capture mirrors the app.
     pub(crate) fn shell_frames(
         &self,
         ui_style: &egui::Style,
         skin: bool,
-        client_h: f32,
+        _client_h: f32,
     ) -> (egui::Frame, egui::Frame, egui::Frame) {
         let classic = || {
             (
@@ -3618,11 +3623,65 @@ impl AppGui {
             f.inner_margin.left = m.max(0.0) as i8;
             f.inner_margin.right = m.max(0.0) as i8;
         }
-        let top_band = client_h * crate::skin::geom::TAB_TOP_FRAC
-            - tabs::row_height_at(2.0, self.cfg.ui.scale);
-        top.outer_margin.top = top_band.max(0.0) as i8;
-        bottom.outer_margin.bottom = (client_h * 0.027).max(0.0) as i8;
         (top, bottom, central)
+    }
+
+    /// AF124 (Audit A5): the skin's vertical bands - the header band below
+    /// the crest rail and the leather margin above the bottom rail - as
+    /// measured logical points (never i8-saturated). Zero in classic mode.
+    pub(crate) fn shell_bands(&self, skin: bool, client_h: f32) -> (f32, f32) {
+        if !skin {
+            return (0.0, 0.0);
+        }
+        let top = (client_h * crate::skin::geom::TAB_TOP_FRAC - 2.0).max(0.0);
+        let bottom = (client_h * 0.027).max(0.0);
+        (top, bottom)
+    }
+
+    /// ARC-124 / AF124: THE shell - backdrop, header band, one header row
+    /// (tab strip + app cluster), footer, and the tab body. The live app
+    /// and the snapshot renderer call this single builder, so a capture can
+    /// never drift from the running layout (Audit G).
+    pub(crate) fn shell_panels(&mut self, ui: &mut egui::Ui, skin: bool, dialogs: bool) {
+        let client_h = ui.available_rect_before_wrap().height();
+        let (top_frame, bottom_frame, central_frame) =
+            self.shell_frames(ui.style(), skin, client_h);
+        let (top_band, bottom_gap) = self.shell_bands(skin, client_h);
+        egui::Panel::top("top").frame(top_frame).show(ui, |ui| {
+            // AF-PR4 (item 1): ONE header row (the app-wide cluster rides
+            // its right edge); AF124: the crest band is measured space,
+            // not a saturated i8 margin.
+            if top_band > 0.0 {
+                ui.add_space(top_band);
+            }
+            ui.horizontal(|ui| {
+                self.tab_bar(ui);
+                ui.add_space(12.0);
+                self.top_bar(ui);
+            });
+        });
+        egui::Panel::bottom("status")
+            .frame(bottom_frame)
+            .show(ui, |ui| {
+                self.status_bar(ui);
+                // AF124: remember the MEASURED footer content height; the
+                // brass rule anchors to this allocation, not a window
+                // fraction (Audit A5: "anchor the rule to the footer
+                // allocation").
+                self.status_h = ui.min_rect().height().max(1.0);
+                if bottom_gap > 0.0 {
+                    ui.add_space(bottom_gap);
+                }
+            });
+        egui::CentralPanel::default()
+            .frame(central_frame)
+            .show(ui, |ui| {
+                self.render_tab(ui);
+            });
+        if dialogs {
+            let ctx = ui.ctx().clone();
+            self.dialogs(&ctx);
+        }
     }
 
     /// ARC-124: the vanilla skin backdrop (Dark only; Light keeps the
@@ -3647,14 +3706,22 @@ impl AppGui {
         // the wordmark: centered under the sapphire crest (the guide's
         // 728 x 62 box at (w/2, 8.4% of the client height); the
         // transparent margins in the art are part of the box).
+        // AF124 (Audit A5): bound it by width AND by the vertical space
+        // between the crest's bottom (48 px of the frame's source rail
+        // band, measured from frame.png) and the tab strip - the old
+        // width-only rule ran off the top of the client on short windows.
+        let s = 0.94_f32
+            .min(screen.width() / 1536.0)
+            .min(screen.height() / 1024.0);
+        let crest_bottom = screen.min.y + 48.0 * s;
+        let tab_top = screen.min.y + self.shell_bands(true, screen.height()).0;
+        let max_h = (tab_top - 4.0 - crest_bottom - 4.0).max(12.0);
         let box_w = (crate::skin::geom::WORDMARK_W * (screen.width() / 1440.0).max(0.52))
-            .min(screen.width() * 0.6);
+            .min(screen.width() * 0.6)
+            .min(max_h * crate::skin::geom::WORDMARK_W / crate::skin::geom::WORDMARK_H);
         let box_h = box_w * crate::skin::geom::WORDMARK_H / crate::skin::geom::WORDMARK_W;
         let wm = egui::Rect::from_center_size(
-            egui::pos2(
-                screen.center().x,
-                screen.min.y + screen.height() * crate::skin::geom::TITLE_Y_FRAC,
-            ),
+            egui::pos2(screen.center().x, (crest_bottom + tab_top) * 0.5),
             egui::vec2(box_w, box_h),
         );
         bg.image(
@@ -3664,8 +3731,18 @@ impl AppGui {
             egui::Color32::WHITE,
         );
         // the footer rule: the thin brass line the mockups draw across the
-        // content span just above the footer text (the guide's y 950).
-        let fy = screen.min.y + screen.height() * (1.0 - crate::skin::geom::FOOT_RULE_FRAC);
+        // content span just above the footer text. AF124 (Audit A5): it
+        // anchors to the MEASURED footer allocation (set by the previous
+        // frame's bottom panel), not a window fraction; the fraction stays
+        // as the first-frame fallback.
+        let (_, bottom_gap) = self.shell_bands(true, screen.height());
+        let fy = if self.status_h > 0.0 {
+            (screen.max.y - self.status_h - bottom_gap - 6.0)
+                .min(screen.max.y - 24.0)
+                .max(screen.min.y + screen.height() * 0.5)
+        } else {
+            screen.min.y + screen.height() * (1.0 - crate::skin::geom::FOOT_RULE_FRAC)
+        };
         let m = self.content_margin;
         bg.line_segment(
             [
@@ -4073,7 +4150,7 @@ impl AppGui {
                                 egui::Label::new(
                                     egui::RichText::new(txt)
                                         .color(crate::skin::ink::IVORY)
-                                        .size(crate::skin::font::VALUE_PT * self.cfg.ui.scale),
+                                        .size(crate::skin::font::VALUE_PT),
                                 )
                                 .selectable(false),
                             );
@@ -4088,7 +4165,7 @@ impl AppGui {
                                 egui::Label::new(
                                     egui::RichText::new(lead)
                                         .color(crate::skin::ink::IVORY)
-                                        .size(crate::skin::font::VALUE_PT * self.cfg.ui.scale),
+                                        .size(crate::skin::font::VALUE_PT),
                                 )
                                 .selectable(false),
                             );
@@ -5217,34 +5294,10 @@ impl eframe::App for AppGui {
                 });
             });
         }
-        // ARC-124: the panel frames come from the shared shell builder
-        // (classic defaults, or transparent + the skin's content inset).
-        let client_h = ui.available_rect_before_wrap().height();
-        let (top_frame, bottom_frame, central_frame) =
-            self.shell_frames(ui.style(), skin, client_h);
-        egui::Panel::top("top").frame(top_frame).show(ui, |ui| {
-            // AF-PR4 (item 1): ONE header row. The round-3 shape kept the
-            // app-wide cluster (phase + Stop, flavor/offline) in its own
-            // band above the tab strip; idle, that band is mostly empty —
-            // "at the top where the toolbar used to is now blank empty
-            // space". The tab strip is now the top row and carries the
-            // cluster at its right; content flows up on every tab.
-            ui.horizontal(|ui| {
-                self.tab_bar(ui);
-                ui.add_space(12.0);
-                self.top_bar(ui);
-            });
-        });
-        egui::Panel::bottom("status")
-            .frame(bottom_frame)
-            .show(ui, |ui| {
-                self.status_bar(ui);
-            });
-        egui::CentralPanel::default()
-            .frame(central_frame)
-            .show(ui, |ui| {
-                self.render_tab(ui);
-            });
+        // ARC-124: the shell (panels, header band, footer) is one shared
+        // builder - the live app and the snapshot captures derive it from
+        // the SAME layout code (AF124, Audit A5/G).
+        self.shell_panels(ui, skin, false);
         let ctx = ui.ctx().clone();
         self.dialogs(&ctx);
         // AF-UI2-C2 (AFUI-5): Escape clears an active filter - only when
@@ -6698,7 +6751,13 @@ mod af_ui2c3_density_tests {
             tabs::addon_row_height_for(crate::design::Density::Compact, 1.0),
             31.0
         );
-        assert_eq!(tabs::addon_row_height_for(Density::Comfortable, 2.0), 86.0);
+        // AF124 (Audit A6): `[ui] scale` is the ctx zoom factor (applied
+        // once, scaling glyphs and spacing together); the LOGICAL budgets
+        // stay constant (the old 86.0 double-counted the 2.0 zoom).
+        assert_eq!(
+            tabs::addon_row_height_for(Density::Comfortable, 2.0),
+            tabs::addon_row_height_for(Density::Comfortable, 1.0)
+        );
     }
 
     #[test]
