@@ -591,6 +591,18 @@ fn addons_tab_inner(
         // AF-UI2-C3 (AFUI-17): the Compact Actions content floor is the
         // `.`-menu set (F-04: 220), not the 6-button 305
         content[5] = ACTIONS_C;
+    } else if app.skin_on {
+        // AF124 (Audit C3): the desktop Actions floor is MEASURED from the
+        // face the verbs actually paint in (the old budget used a different
+        // font), and it INCLUDES the reserved Update lane - the widest
+        // relevant combination, so valid overflow only happens when the
+        // column truly cannot hold the set.
+        let mut verbs = 0.0f32;
+        for label in ["Update", "Changelog", "Trace", "Options", "Remove"] {
+            verbs += crate::skin::ctl::verb_w(ui, label);
+        }
+        content[5] =
+            content[5].max(verbs + 5.0 * crate::design::space::CELL_X + pad);
     }
     for (i, (slot, label)) in content
         .iter_mut()
@@ -1485,6 +1497,11 @@ fn addons_tab_inner(
                         // the same box; the classic path stays exactly as is.
                         let sk = app.skin_on;
                         let verb_ink = crate::skin::ink::GOLD;
+                        // AF124 (Audit C3): the Update lane is RESERVED on
+                        // the desktop skin - rows without an update hold the
+                        // same leading width, so Changelog/Trace/Options/
+                        // Remove sit at one x across the whole table (the
+                        // mockup's aligned verbs). Classic keeps its flow.
                         if has_update
                             && row_verb(
                                 ui,
@@ -1501,6 +1518,9 @@ fn addons_tab_inner(
                             // apply phase (the singleton closes itself).
                             app.applying.start(1);
                             cmds.push(Cmd::ApplyKey(a.key.clone()));
+                        } else if sk && !compact {
+                            let lane = crate::skin::ctl::verb_w(ui, "Update");
+                            let _ = row_verb_hidden_lane(ui, lane);
                         }
                         if row_verb(
                             ui,
@@ -9881,4 +9901,14 @@ mod af_pr3c_beta_chip_tests {
             "a stable target must NOT carry the chip: {painted2:?}"
         );
     }
+}
+
+/// AF124 (Audit C3): consume the reserved Update lane (an invisible,
+/// inert spacer at the button's measured height - no phantom hit area).
+fn row_verb_hidden_lane(ui: &mut egui::Ui, w: f32) -> bool {
+    let (rect, _) = ui.allocate_at_least(
+        egui::vec2(w, ui.spacing().interact_size.y),
+        egui::Sense::hover(),
+    );
+    rect.is_positive()
 }

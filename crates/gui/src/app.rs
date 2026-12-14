@@ -3153,6 +3153,12 @@ impl AppGui {
             // and the separators change with the skin up).
             let skin = self.skin_on;
             if skin {
+                // AF124 (Audit B5): hold the left cluster clear of the
+                // bottom-left corner art too (same measured inset rule).
+                let corner = 56.0 * ((ui.available_width() + 2.0 * self.content_margin) / 1536.0)
+                    .clamp(0.42, 0.94)
+                    + 8.0;
+                ui.add_space(corner - self.content_margin.max(0.0));
                 footer_slot_icon(ui, "key", crate::skin::geom::FOOT_ICON, self.cfg.ui.scale, true);
             }
             let count_lbl = footer_counts_text(addons_n, visible_n);
@@ -3447,7 +3453,15 @@ impl AppGui {
             if skin {
                 let scale = self.cfg.ui.scale;
                 let ver = format!("v{}", self.app_version);
+                // AF124 (Audit B5): the bottom-corner art (sapphire + brass
+                // cross) reaches into the footer band - the branding
+                // cluster is held clear of it (it is the optional ink of
+                // this row; the facts on the left own the space).
+                let corner = 56.0 * ((ui.available_width() + 2.0 * self.content_margin) / 1536.0)
+                    .clamp(0.42, 0.94)
+                    + 8.0;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(corner);
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(ver).color(crate::skin::ink::FOLDER).small(),

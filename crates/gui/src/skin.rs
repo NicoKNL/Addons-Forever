@@ -1089,6 +1089,20 @@ pub mod ctl {
         )
     }
 
+    /// AF124 (Audit C3): the width `button`/`row_verb` will occupy for a
+    /// caption - so the caller can reserve the SAME lane whether or not the
+    /// button renders (the Update lead slot: verbs after it stop sliding
+    /// between rows).
+    pub fn verb_w(ui: &egui::Ui, label: &str) -> f32 {
+        let pad = ui.spacing().button_padding.x;
+        ui.fonts_mut(|f| {
+            f.layout_no_wrap(label.to_owned(), super::font::row_action(), Color32::WHITE)
+        })
+        .size()
+        .x
+            + 2.0 * pad
+    }
+
     /// A `panel.png` nine-slice behind an egui panel/dialog body.
     pub fn panel(ui: &egui::Ui, rect: Rect) {
         let tex = textures(ui.ctx());
