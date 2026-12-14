@@ -721,6 +721,14 @@ fn af124_snapshots() {
     // scaling (ppp 1.5 = 150%, 2.0 = 200%); the fixtures stay offline.
     snap("01-1280", Tab::Addons, [1280.0, 860.0], 1.0, true);
     snap("01-2560", Tab::Addons, [2560.0, 1440.0], 1.0, true);
+    // the resize matrix boundaries: the density switch at 1360 (Compact
+    // below, Comfortable from) and the 1100 band edge, both sides, plus a
+    // wide SHORT window (the vertical reflow extreme)
+    snap("09-w1099", Tab::Addons, [1099.0, 860.0], 1.0, true);
+    snap("09-w1100", Tab::Addons, [1100.0, 860.0], 1.0, true);
+    snap("09-w1359", Tab::Addons, [1359.0, 860.0], 1.0, true);
+    snap("09-w1360", Tab::Addons, [1360.0, 860.0], 1.0, true);
+    snap("09-wide-short", Tab::Addons, [1600.0, 560.0], 1.0, true);
     snap(
         "02-discover-2560",
         Tab::Discover,
