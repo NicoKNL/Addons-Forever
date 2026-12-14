@@ -740,6 +740,11 @@ fn af124_snapshots() {
     // moves) and a REAL project-image fixture row beside a missing-image row.
     snap_help_scrolled("06b-help-end", [1440.0, 1040.0], 1.0, true);
     snap_icon_fixture("01-art-fixture", [1440.0, 1040.0], 1.0, true);
+    // the remaining named states from the Acceptance capture list
+    snap_missing_image("01b-missing-image", [1440.0, 1040.0], 1.0, true);
+    snap_long_row("01c-long-row", [1440.0, 1040.0], 1.0, true);
+    snap_overflow_open("01d-overflow-open", [1440.0, 1040.0], 1.0, true);
+    snap_active_job("01e-active-job", [1440.0, 1040.0], 1.0, true);
 }
 
 /// AF124: wheel-scroll BOTH help leaves hard after they exist, then capture.
@@ -756,16 +761,7 @@ fn snap_help_scrolled(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
         (egui::pos2(size[0] * 0.72, size[1] * 0.55), -700.0),
     ];
     let (w, h, buf) = render_inner(&mut app, size, ppp, dark, false, Some(wheels));
-    let path = format!(
-        "{}/{}-{}x{}-p{}.png",
-        out_dir(),
-        name,
-        size[0] as i32,
-        size[1] as i32,
-        ppp
-    );
-    write_png(&path, w, h, &buf);
-    eprintln!("snapshot: {path}");
+    emit(name, size, ppp, w, h, &buf);
 }
 
 /// AF124: one identity holds a REAL decoded project image (uploaded on the
@@ -803,6 +799,10 @@ fn snap_icon_fixture(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
         }
     };
     let (w, h, buf) = render_inner_ex(&mut app, size, ppp, dark, false, None, Some(&mut pre));
+    emit(name, size, ppp, w, h, &buf);
+}
+
+fn emit(name: &str, size: [f32; 2], ppp: f32, w: usize, h: usize, buf: &[Color32]) {
     let path = format!(
         "{}/{}-{}x{}-p{}.png",
         out_dir(),
@@ -811,6 +811,65 @@ fn snap_icon_fixture(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
         size[1] as i32,
         ppp
     );
-    write_png(&path, w, h, &buf);
+    write_png(&path, w, h, buf);
     eprintln!("snapshot: {path}");
+}
+
+/// AF124 (Acceptance 1): the MISSING-IMAGE half of the icon pair - every
+/// identity unresolved (opt-in never granted, offline fixture), so every row
+/// falls back to the initials placeholder and no artwork slot is painted.
+fn snap_missing_image(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
+    std::fs::create_dir_all(out_dir()).ok();
+    let mut app = fixture_app(Tab::Addons);
+    app.tab = Tab::Addons;
+    let (w, h, buf) = render_inner(&mut app, size, ppp, dark, false, None);
+    emit(name, size, ppp, w, h, &buf);
+}
+
+/// AF124 (Acceptance 2, "multiline metadata"): one row with an absurdly long
+/// name, long folder and long installed/available versions - the measured
+/// row must wrap, not clip or collide with the verb lane.
+fn snap_long_row(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
+    std::fs::create_dir_all(out_dir()).ok();
+    let mut app = fixture_app(Tab::Addons);
+    app.tab = Tab::Addons;
+    if let Some(row) = app.addons.get_mut(1) {
+        row.name = "Decurion's Enormously Elaborate Boss Mod with Cooldown Rings, Timers, Alerts \
+             and an Absurdly Long Display Name"
+            .into();
+        row.folders =
+            vec!["DecurionsEnormouslyElaborateBossModWithCooldownRingsTimersAndAlerts".into()];
+        row.installed_version = Some("v1.23.45-classic-beta-6-alpha-9-final-2-really".into());
+        row.pending_update = Some(PendingUpdate {
+            file_id: "fixture-file".into(),
+            version: "v1.24.0-classic-beta-7-alpha-10-final-3-really".into(),
+            prerelease: true,
+        });
+    }
+    let (w, h, buf) = render_inner(&mut app, size, ppp, dark, false, None);
+    emit(name, size, ppp, w, h, &buf);
+}
+
+/// AF124 (Acceptance 2, "OVERFLOW-OPEN"): the row's overflow menu open -
+/// Trace / Options / Remove presented for the focused identity.
+fn snap_overflow_open(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
+    std::fs::create_dir_all(out_dir()).ok();
+    let mut app = fixture_app(Tab::Addons);
+    app.tab = Tab::Addons;
+    app.addon_menu = app.addons.first().map(|a| a.key.clone());
+    let (w, h, buf) = render_inner(&mut app, size, ppp, dark, true, None);
+    emit(name, size, ppp, w, h, &buf);
+}
+
+/// AF124 (Acceptance 2, "ACTIVE-JOB"): mid-batch apply - the top bar shows
+/// `Updating x / N` + Stop, the toolbar gates itself off (same JobGates).
+fn snap_active_job(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
+    std::fs::create_dir_all(out_dir()).ok();
+    let mut app = fixture_app(Tab::Addons);
+    app.tab = Tab::Addons;
+    app.applying.start(6);
+    app.applying.done = 2;
+    app.applying.current = "Bag of Holdings".into();
+    let (w, h, buf) = render_inner(&mut app, size, ppp, dark, false, None);
+    emit(name, size, ppp, w, h, &buf);
 }

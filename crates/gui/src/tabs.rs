@@ -579,7 +579,6 @@ fn addons_tab_inner(
     if compact {
         addons_min[5] = ACTIONS_C;
     }
-    let addons_min: [f32; 6] = addons_min;
     if app.addons_cols.is_empty() {
         app.addons_cols = BASE.to_vec();
     }
@@ -602,6 +601,16 @@ fn addons_tab_inner(
             verbs += crate::skin::ctl::verb_w(ui, label);
         }
         content[5] = content[5].max(verbs + 5.0 * crate::design::space::CELL_X + pad);
+        // The HARD minimum must still clear the COLLAPSED set - the row that
+        // hid `Remove` paints `Update + Changelog + Trace + Options + •••`, and
+        // the stale `ACTIONS = 305` (a non-skin estimate) is narrower than that
+        // measured set, so the `•••` overflow button itself clipped at the
+        // panel edge under long version labels (AF124 long-row capture).
+        let mut collapsed = 0.0f32;
+        for label in ["Update", "Changelog", "Trace", "Options", "\u{22ef}"] {
+            collapsed += crate::skin::ctl::verb_w(ui, label);
+        }
+        addons_min[5] = addons_min[5].max(collapsed + 5.0 * crate::design::space::CELL_X + pad);
     }
     for (i, (slot, label)) in content
         .iter_mut()
@@ -1501,8 +1510,14 @@ fn addons_tab_inner(
                         // same leading width, so Changelog/Trace/Options/
                         // Remove sit at one x across the whole table (the
                         // mockup's aligned verbs). Classic keeps its flow.
-                        if has_update
-                            && row_verb(
+                        // AF124 (pass 6): the reservation is the ELSE of
+                        // `has_update`, never of `clicked()` - the old chain
+                        // painted the Update verb AND the hidden lane on
+                        // every Update row, shifting its verbs one verb
+                        // right (the long-row capture: `room=0`, the `•••`
+                        // painted past the cell edge).
+                        if has_update {
+                            if row_verb(
                                 ui,
                                 sk,
                                 crate::skin::ctl::Part::Update,
@@ -1512,11 +1527,12 @@ fn addons_tab_inner(
                             )
                             .on_hover_text(format!("Install update for {}", a.name))
                             .clicked()
-                        {
-                            // AF-UI2-C1 (AFUI-1a): single installs arm the
-                            // apply phase (the singleton closes itself).
-                            app.applying.start(1);
-                            cmds.push(Cmd::ApplyKey(a.key.clone()));
+                            {
+                                // AF-UI2-C1 (AFUI-1a): single installs arm the
+                                // apply phase (the singleton closes itself).
+                                app.applying.start(1);
+                                cmds.push(Cmd::ApplyKey(a.key.clone()));
+                            }
                         } else if sk && !compact {
                             let lane = crate::skin::ctl::verb_w(ui, "Update");
                             let _ = row_verb_hidden_lane(ui, lane);
@@ -2603,7 +2619,7 @@ pub const VERSION_MAX_CHARS: usize = crate::design::col::VERSION_MAX_CHARS;
 /// wrap mid-token - and stays a sane width at any viewport.
 ///
 /// `max_chars` counts characters of the RESULT (head + U+2026 + tail). A
-/// string that already fits is returned unchanged; degenerate budgets (< 3
+/// string that already fits is returned unchanged; degenerate budgets (< 40
 /// result chars, i.e. no room for head + U+2026 + tail) return the input
 /// and leave the column's own truncation to handle the viewport.
 /// AF-UI2-C3 (F-09): the DELIMITER-aware middle ellipsis inside the
@@ -9909,6 +9925,65 @@ mod af_pr3c_beta_chip_tests {
         assert!(
             !painted2.iter().any(|t| t == "beta"),
             "a stable target must NOT carry the chip: {painted2:?}"
+        );
+    }
+
+    /// AF124 (pass 6): the Update verb must occupy the RESERVED lane, never
+    /// paint the lane too. The old chain `if has_update && clicked / else
+    /// hidden lane` fell into the lane whenever the button was not clicked
+    /// (every ordinary frame), shifting the row's remaining verbs one Update
+    /// width right - the `•••`/`Remove` then painted past the Actions cell
+    /// edge under long metadata (the long-row capture).
+    #[test]
+    fn the_update_verb_sits_in_the_reserved_lane_not_beside_it() {
+        let ctx = egui::Context::default();
+        let mut app = AppGui::test_view();
+        app.skin_on = true;
+        // the desktop skin (the lane reservation exists only there)
+        app.window_size = Some(egui::vec2(1440.0, 1040.0));
+        let mut upd = update_row("github:withupdate", false, "12.0.0");
+        upd.name = "WithUpdate".into();
+        let mut plain = update_row("github:noupdate", false, "1.0.0");
+        plain.pending_update = None;
+        plain.installed_version = Some("1.0.0".into());
+        app.addons = vec![upd, plain];
+        app.updates = vec!["github:withupdate".to_string()];
+        app.updates_set = app.updates.iter().cloned().collect();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    addons_tab(&mut app, ui);
+                });
+            },
+        );
+        let verb_x = |needle: &str| -> Vec<f32> {
+            let mut v: Vec<f32> = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::epaint::Shape::Text(t) => {
+                        let txt = t.galley.text().trim();
+                        (txt == needle).then_some(t.pos.x)
+                    }
+                    _ => None,
+                })
+                .collect();
+            v.sort_by(|a, b| a.total_cmp(b));
+            v
+        };
+        let changelog = verb_x("Changelog");
+        out.drop_without_applying_deltas();
+        assert_eq!(changelog.len(), 2, "one verb per row: {changelog:?}");
+        assert!(
+            (changelog[0] - changelog[1]).abs() < 0.5,
+            "the Update row must not shift Changelog right: {changelog:?}"
         );
     }
 }
