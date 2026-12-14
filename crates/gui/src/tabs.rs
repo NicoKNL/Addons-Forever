@@ -3080,12 +3080,14 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 .clicked()
             };
             if (clicked || enter) && d.query.trim().len() >= 2 {
-                d.searching = true;
+                let q = d.query.trim().to_string();
+                let gen = d.start_search(&q);
                 d.page = 0;
                 cmds.push(Cmd::Search {
                     provider: d.provider,
-                    query: d.query.trim().to_string(),
+                    query: q,
                     page: 0,
+                    gen,
                 });
             }
         });
@@ -3229,6 +3231,19 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 // AF-P3-b spec 4: a capped fetch says "showing N of M" (the
                 // provider total when it reports one, the cap when it does
                 // not) - the old line claimed every result.
+                if d.partial {
+                    // AF124 (Audit D3): a failed page after good pages is
+                    // partial results, never the cap message and never a
+                    // silent success.
+                    let t = ui.label(
+                        egui::RichText::new(
+                            "The provider stopped early; these results are incomplete.",
+                        )
+                        .color(tone(ui, Tone::Warn)),
+                    );
+                    set_a11y_label(&t, egui::Role::Alert, true, "search incomplete".into());
+                    ui.label("current results are kept.");
+                }
                 let txt = discover_results_text(d.items.len(), d.total, crate::worker::SEARCH_CAP);
                 let capped =
                     d.total as usize > d.items.len() || d.items.len() >= crate::worker::SEARCH_CAP;
@@ -3244,6 +3259,15 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 } else {
                     ui.weak(txt);
                 }
+            } else if matches!(d.phase, crate::app::SearchPhase::Failed) {
+                // AF124 (Audit D3): a failed search states its own cause;
+                // it is not presented as an empty result set.
+                let msg = d
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "The search could not be completed.".to_owned());
+                let t = ui.label(egui::RichText::new(msg).color(tone(ui, Tone::Bad)));
+                set_a11y_label(&t, egui::Role::Alert, true, "search failed".into());
             }
         });
 
@@ -3274,40 +3298,33 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         if items.is_empty() && !d.searching {
             let mut cta_search: Option<String> = None;
             if skin {
-                // 02: the empty-state panel is the landscape, not a flat
-                // block (the guide: draw discover.png into the panel at
-                // full width, the guide's vertical crop; the navy wash
-                // fades toward the middle behind the text). The landscape
-                // belongs to the INITIAL empty state only - a no-match
-                // search keeps the plain dark field with the keyline.
                 let panel = ui.available_rect_before_wrap();
-                if d.query.trim().is_empty() {
-                    crate::skin::ctl::landscape_panel(ui, panel, true);
-                } else {
-                    crate::skin::ctl::paint_table_ground(ui, panel);
-                    crate::skin::ctl::panel_frame(ui, panel);
-                }
+                crate::skin::ctl::paint_table_ground(ui, panel);
+                crate::skin::ctl::panel_frame(ui, panel);
             }
-            // 02: the skinned empty state rides the mockup's left text
-            // column (the landscape is behind it); the classic path keeps the
-            // centered stack. SAME widgets, SAME strings, SAME order.
-            let col_w = {
-                let panel_w = ui.available_width();
-                (panel_w * 0.46).clamp(280.0, 560.0)
-            };
             let mut build = |ui: &mut egui::Ui| {
                 ui.add_space(crate::design::space::SECTION_TOP);
                 if skin {
-                    // the mockup's medallion: the atlas's Discover lens on
-                    // the brass ring with the beaded gold rules (the same
-                    // icon language as the tab strip)
-                    let center = egui::pos2(
-                        ui.available_rect_before_wrap().min.x + 52.0,
-                        ui.available_rect_before_wrap().min.y + 52.0,
-                    );
-                    let box_r = egui::Rect::from_center_size(center, egui::vec2(104.0, 104.0));
-                    ui.advance_cursor_after_rect(box_r);
-                    crate::skin::ctl::medallion_with(ui.ctx(), ui.painter(), center, 44.0, "lens");
+                    let room = ui.available_rect_before_wrap();
+                    if room.height() >= 278.0 && room.width() >= 208.0 {
+                        let radius = (room.width() / 7.5).clamp(22.0, 52.0);
+                        let center = egui::pos2(room.center().x, room.min.y + radius + 4.0);
+                        ui.add_space(radius * 2.0 + 14.0);
+                        crate::skin::ctl::medallion_with(
+                            ui.ctx(),
+                            ui.painter(),
+                            center,
+                            radius,
+                            "compass",
+                        );
+                    }
+                    if d.query.trim().is_empty() {
+                        ui.label(
+                            egui::RichText::new("Discover addons")
+                                .font(crate::skin::font::group_heading())
+                                .color(crate::skin::ink::GOLD),
+                        );
+                    }
                 } else {
                     ui.add(art(
                         ui.ctx(),
@@ -3318,10 +3335,32 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                     ));
                 }
                 ui.add_space(crate::design::space::M);
-                let empty_msg = if d.query.trim().is_empty() {
-                    "Pick a source, type a name and press Search. Results are filtered to addons that support WoW: Forever."
+                let empty_msg = if matches!(d.phase, crate::app::SearchPhase::Failed)
+                    && !d.draft_dirty()
+                {
+                    // AF124 (Audit D3): the completed failure keeps its own
+                    // wording; it never masquerades as "no results".
+                    d.error.clone().unwrap_or_else(|| {
+                        "The search could not be completed. Check your connection, then try again."
+                            .to_owned()
+                    })
+                } else if matches!(d.phase, crate::app::SearchPhase::Empty) && !d.draft_dirty() {
+                    // AF124: "no results" only for a completed response that
+                    // still matches the visible draft and provider.
+                    format!(
+                        "No results for {:?}. Try different keywords, a spellcheck pass, or another source.",
+                        d.sub_query
+                    )
+                } else if d.query.trim().is_empty() {
+                    if skin {
+                        "Enter an addon name above and press Search.".to_owned()
+                    } else {
+                        "Pick a source, type a name and press Search. Results are filtered to addons that support WoW: Forever.".to_owned()
+                    }
                 } else {
-                    "No results. Try different keywords, a spellcheck pass, or another source."
+                    // Typing alone is not a completed empty search: prompt
+                    // to run it instead of claiming the query came up short.
+                    "Press Search to look up the text you typed.".to_owned()
                 };
                 if skin {
                     // ivory over the wash (the mockup's body line)
@@ -3332,6 +3371,12 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                     );
                 } else {
                     ui.label(empty_msg);
+                }
+                if skin && d.query.trim().is_empty() {
+                    ui.label(format!(
+                        "Only addons compatible with {} will appear.",
+                        app.cfg.app.flavor.label()
+                    ));
                 }
                 // AF-UI2-P1 (P2-8): the empty state offers a way out - a
                 // ghost/outline CTA that fills the query with a known-good
@@ -3371,24 +3416,26 @@ pub fn discover_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 ui.add_space(crate::design::space::SECTION_TOP);
             };
             if skin {
-                ui.horizontal(|ui| {
-                    ui.add_space((ui.available_width() * 0.055).max(24.0));
-                    ui.vertical(|ui| {
-                        ui.set_width(col_w);
-                        build(ui);
+                let top = ((ui.available_height() - 347.0) * 0.5).max(0.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("af-discover-idle")
+                    .auto_shrink(egui::Vec2b::new(false, false))
+                    .show(ui, |ui| {
+                        ui.add_space(top);
+                        ui.vertical_centered(|ui| build(ui));
                     });
-                });
             } else {
                 ui.vertical_centered(|ui| build(ui));
             }
             if let Some(q) = cta_search {
                 d.query = q.clone();
-                d.searching = true;
+                let gen = d.start_search(&q);
                 d.page = 0;
                 cmds.push(Cmd::Search {
                     provider: d.provider,
                     query: q,
                     page: 0,
+                    gen,
                 });
             }
         }
@@ -5313,7 +5360,7 @@ pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         // the landscape faded into its lower edge, painted BEFORE the scroll
         // area on the same layer (the text rows ride over it)
         let panel = ui.available_rect_before_wrap();
-        crate::skin::ctl::log_surface(ui, panel, !app.logs.is_empty());
+        crate::skin::ctl::log_surface(ui, panel);
     }
     egui::ScrollArea::vertical()
         .stick_to_bottom(true)
@@ -5444,14 +5491,13 @@ pub fn log_tab(app: &mut AppGui, ui: &mut egui::Ui) {
 pub fn help_tab(_app: &mut AppGui, ui: &mut egui::Ui) {
     // ARC-124 phase 4: the book spread (06). Dark-only; Light keeps the
     // classic reading column untouched.
-    let skin = crate::skin::active(ui.ctx());
+    if crate::skin::active(ui.ctx()) {
+        help_tab_spread(ui);
+        return;
+    }
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if skin {
-                help_tab_spread(ui);
-                return;
-            }
             // a reading column: the text is meant to be read, not scanned
             // across a 2560 px panel (the shared form width token funds it)
             let col = (ui.available_width() - crate::design::form::FIELD_W_NARROW).max(0.0) * 0.5;
@@ -5521,89 +5567,84 @@ fn help_leaf(ui: &mut egui::Ui, blocks: &[crate::help::Block], range: std::ops::
     }
 }
 
-/// 06: `book.png` fitted inside the body; the live document rendered in
-/// dark ink on the leaves (>= 60 pt inside each leaf, clear of the spine,
-/// the ribbon and the tower art); one column reflows when narrow. The
-/// book scrolls WITH the text, so it is sized to the (cached) content
-/// height: frame 1 falls back to the viewport, the settled repaint is the
-/// one that ships.
+/// Paint the book once in the parent. Only the document inside each
+/// parchment rectangle moves. Keep the final version line in the scroll.
 fn help_tab_spread(ui: &mut egui::Ui) {
+    use egui::{Color32, Layout, Pos2, Rect, ScrollArea, UiBuilder};
     let blocks = crate::help::blocks();
-    let avail = ui.available_rect_before_wrap();
-    let book_w = avail.width();
-    let book_img_h = book_w * (1024.0 / 1536.0);
-    let key = egui::Id::NULL.with("af124-help-content-h");
-    let cached = ui.ctx().data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
-    let est = if cached > 0.0 { cached } else { avail.height() };
-    crate::skin::ctl::book_spread(
-        ui,
-        egui::Rect::from_min_max(
-            avail.min,
-            egui::pos2(avail.max.x, avail.min.y + est.max(avail.height())),
-        ),
-        book_img_h,
-    );
-    let wide = book_w >= 900.0;
-    let leaf_w = if wide {
-        ((book_w * 0.5) - 96.0).clamp(260.0, 560.0)
-    } else {
-        (book_w - 76.0).clamp(240.0, 720.0)
-    };
-    let (li, n) = help_split(blocks);
-    if wide && li > 0 && li < n {
-        ui.horizontal(|ui| {
-            ui.add_space(66.0);
-            ui.vertical(|ui| {
-                ui.set_width(leaf_w);
-                help_leaf(ui, blocks, 0..li);
-            });
-            // the spine (stitching) strip between the leaves
-            ui.add_space(book_w * 0.5 - leaf_w - 66.0 - 26.0 + 30.0);
-            ui.vertical(|ui| {
-                ui.set_width(leaf_w);
-                help_leaf(ui, blocks, li..n);
-                // the live version line (the document is static; the tab
-                // must state the version that is RUNNING)
-                ui.add_space(crate::design::space::SECTION_TOP);
-                let ver = format!(
-                    "Addons Forever {}  -  app updates from https://github.com/{}",
-                    env!("CARGO_PKG_VERSION"),
-                    addons_forever_core::config::DEFAULT_UPDATE_REPO
-                );
-                ui.label(
-                    egui::RichText::new(ver)
-                        .small()
-                        .color(crate::skin::ink::PARCH_INK.linear_multiply(0.82)),
-                );
-            });
-        });
-    } else {
-        ui.horizontal(|ui| {
-            let pad = if wide { 66.0 } else { 34.0 };
-            ui.add_space(pad);
-            ui.vertical(|ui| {
-                ui.set_width(leaf_w);
-                help_leaf(ui, blocks, 0..n);
-                ui.add_space(crate::design::space::SECTION_TOP);
-                let ver = format!(
-                    "Addons Forever {}  -  app updates from https://github.com/{}",
-                    env!("CARGO_PKG_VERSION"),
-                    addons_forever_core::config::DEFAULT_UPDATE_REPO
-                );
-                ui.label(
-                    egui::RichText::new(ver)
-                        .small()
-                        .color(crate::skin::ink::PARCH_INK.linear_multiply(0.82)),
-                );
-            });
-        });
+    let bounds = ui.available_rect_before_wrap();
+    if bounds.width() < 1.0 || bounds.height() < 1.0 {
+        return;
     }
-    // settle the book height against the real content height (2-frame
-    // convergence; stable afterwards)
-    let h = (ui.cursor().min.y - avail.min.y).max(avail.height());
-    if (h - cached).abs() > 2.0 {
-        ui.ctx().data_mut(|d| d.insert_temp(key, h));
-        ui.ctx().request_repaint();
+    let tex = crate::skin::textures(ui.ctx());
+    let h = bounds.height().min(bounds.width() / 1.5);
+    let book = Rect::from_center_size(bounds.center(), egui::vec2(h * 1.5, h));
+    let (split, n) = help_split(blocks);
+    let spread = book.width() >= 1000.0 && split > 0 && split < n;
+    let clip = ui.clip_rect().intersect(bounds);
+    let paint = ui.painter().with_clip_rect(clip);
+    let leaf = |ui: &mut egui::Ui, rect: Rect, id: &str, range: std::ops::Range<usize>| {
+        let last = range.end == n;
+        ui.scope_builder(
+            UiBuilder {
+                max_rect: Some(rect),
+                layout: Some(Layout::top_down(egui::Align::Min)),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_clip_rect(rect.intersect(clip));
+                ScrollArea::vertical()
+                    .id_salt(id)
+                    .max_height(rect.height())
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Allow the scroll bar to take width before wrapping text.
+                        ui.set_max_width(ui.available_width());
+                        help_leaf(ui, blocks, range);
+                        if last {
+                            ui.add_space(crate::design::space::SECTION_TOP);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Addons Forever {}  -  https://github.com/{}",
+                                    env!("CARGO_PKG_VERSION"),
+                                    addons_forever_core::config::DEFAULT_UPDATE_REPO
+                                ))
+                                .small()
+                                .color(crate::skin::ink::PARCH_INK),
+                            );
+                        }
+                        ui.add_space(12.0);
+                    });
+            },
+        );
+    };
+    if spread {
+        paint.image(
+            tex.book().id(),
+            book,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        let at = |x: f32, y: f32| {
+            Pos2::new(
+                book.min.x + book.width() * x,
+                book.min.y + book.height() * y,
+            )
+        };
+        let left = Rect::from_min_max(at(0.060, 0.076), at(0.447, 0.666));
+        let right = Rect::from_min_max(at(0.548, 0.076), at(0.909, 0.905));
+        leaf(ui, left, "af-book-left", 0..split);
+        leaf(ui, right, "af-book-right", split..n);
+    } else {
+        // Use clean paper from the right leaf. No spine, tower or bookmark.
+        let page = Rect::from_center_size(
+            bounds.center(),
+            egui::vec2(bounds.width().min(760.0), bounds.height()),
+        );
+        let uv = Rect::from_min_max(Pos2::new(0.555, 0.185), Pos2::new(0.90, 0.865));
+        paint.image(tex.book().id(), page, uv, Color32::WHITE);
+        let pad = 22.0_f32.min(page.width() * 0.07).min(page.height() * 0.07);
+        leaf(ui, page.shrink(pad), "af-book-single", 0..n);
     }
 }
 
@@ -5707,11 +5748,11 @@ fn render_help_block(ui: &mut egui::Ui, block: &crate::help::Block, skin: bool) 
             } else {
                 None
             };
-            let key_gap = if skin { 42.0 } else { crate::design::space::XL };
+            let key_gap = if skin { 16.0 } else { crate::design::space::XL };
             // inside the book's leaf the columns must WRAP into the page
             // (the classic path keeps its unconstrained layout)
             let col_cap = if skin {
-                ((ui.available_width() - key_gap) / 2.0).max(180.0)
+                ((ui.available_width() - key_gap) / 2.0).max(1.0)
             } else {
                 f32::INFINITY
             };
@@ -5774,7 +5815,9 @@ fn render_help_cell(
             .iter()
             .map(|seg| seg.plain())
             .collect::<Vec<_>>()
-            .join(" ");
+            .join("")
+            .replace('↑', "Up")
+            .replace('↓', "Down");
         let _ = ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(w);

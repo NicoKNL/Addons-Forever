@@ -48,6 +48,9 @@ pub enum Cmd {
         provider: ProviderKind,
         query: String,
         page: u32,
+        /// AF124 (Audit D3): request generation stamped at submit; every
+        /// completion carries it so superseded results can be ignored.
+        gen: u64,
     },
     Changelog {
         key: String,
@@ -451,12 +454,26 @@ pub enum Ev {
         msg: String,
     },
     SearchDone {
-        #[allow(dead_code)] // reserved for UI filtering
         provider: ProviderKind,
         query: String,
         page: u32,
         items: Vec<SearchItem>,
         total: u32,
+        /// AF124 (Audit D3): generation of the Cmd::Search this answers;
+        /// anything other than the current request is dropped by the UI.
+        gen: u64,
+        /// A page failed after earlier pages succeeded: the list is real
+        /// but incomplete. Distinct from the normal result cap.
+        partial: bool,
+    },
+    /// AF124 (Audit D3): a search failed outright. Carries the same request
+    /// identity as SearchDone so an outdated failure cannot touch the
+    /// spinner, results, or any unrelated job state.
+    SearchFailed {
+        provider: ProviderKind,
+        query: String,
+        gen: u64,
+        msg: String,
     },
     ChangelogDone {
         key: String,
@@ -1688,7 +1705,7 @@ impl Worker {
 
     /// Search fetches ALL result pages (bounded) so the UI can sort the complete
     /// result list, not just one server page.
-    async fn do_search(&mut self, provider: ProviderKind, query: String, _page: u32) {
+    async fn do_search(&mut self, provider: ProviderKind, query: String, gen: u64, _page: u32) {
         const PER: usize = 50;
         // AF-P3-b spec 4: the cap constant is module-level (the UI's
         // "showing N of M" line reads the same number the fetch enforces).
@@ -1723,10 +1740,15 @@ impl Worker {
                 }
             }
         }
+        let partial = err.is_some();
         if let Some(e) = err {
             if all.is_empty() {
-                let _ = self.ev.send(Ev::Failed {
-                    key: "search".into(),
+                // AF124 (Audit D3): a failed search is search-scoped, never
+                // the generic Failed event (which resets unrelated jobs).
+                let _ = self.ev.send(Ev::SearchFailed {
+                    provider,
+                    query,
+                    gen,
                     msg: format!("{} search: {e}", provider.label()),
                 });
                 return;
@@ -1747,6 +1769,8 @@ impl Worker {
             page: 0,
             items: all,
             total: total as u32,
+            gen,
+            partial,
         });
     }
 
@@ -2690,7 +2714,8 @@ async fn dispatch(
             provider,
             query,
             page,
-        } => w.do_search(provider, query, page).await,
+            gen,
+        } => w.do_search(provider, query, gen, page).await,
         Cmd::Changelog { key } => w.do_changelog(key).await,
         Cmd::ExportAddons(p) => w.do_export(p),
         Cmd::ImportAddons(p) => w.do_import(p).await,

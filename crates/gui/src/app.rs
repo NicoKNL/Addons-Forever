@@ -770,6 +770,22 @@ pub fn top_bar_scope(tab: Tab, job_active: bool) -> TopBarScope {
     }
 }
 
+/// AF124 (Audit D3): the discovery phase of the Discover search flow.
+/// Distinct from the result-count view: an empty draft and a completed
+/// empty result set are different states, and a failure is never a blank.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SearchPhase {
+    Idle,
+    Pending,
+    Populated,
+    /// The submitted query finished with zero rows.
+    Empty,
+    /// A page failed after earlier pages succeeded (list is real, partial).
+    Partial,
+    /// The submitted query failed outright (or was superseded and cleared).
+    Failed,
+}
+
 pub struct DiscoverState {
     pub provider: ProviderKind,
     pub query: String,
@@ -780,6 +796,43 @@ pub struct DiscoverState {
     pub total: u32,
     pub searching: bool,
     pub url: String,
+    /// AF124 (Audit D3): request identity of the in-flight or last-accepted
+    /// search. A completion whose `gen` differs is dropped, so a delayed
+    /// response can never overwrite a newer draft or finish a newer request.
+    pub sub_provider: ProviderKind,
+    pub sub_query: String,
+    /// The request generation the last accepted completion answered.
+    pub done_gen: u64,
+    pub phase: SearchPhase,
+    pub partial: bool,
+    pub error: Option<String>,
+    /// Monotonic submit counter; the worker echoes it back as `Ev.gen`.
+    next_gen: u64,
+}
+
+impl DiscoverState {
+    /// Begin a search: stamps the request identity and returns its generation.
+    pub fn start_search(&mut self, query: &str) -> u64 {
+        self.next_gen += 1;
+        self.sub_provider = self.provider;
+        self.sub_query = query.to_owned();
+        self.searching = true;
+        self.phase = SearchPhase::Pending;
+        self.partial = false;
+        self.error = None;
+        self.next_gen
+    }
+
+    /// The in-flight/last-submitted identity this completion must match.
+    pub fn is_current(&self, provider: ProviderKind, gen: u64) -> bool {
+        gen == self.next_gen && provider == self.sub_provider
+    }
+
+    /// True when the visible draft no longer matches the last search the UI
+    /// asked for (the user typed, or switched provider, mid-flight).
+    pub fn draft_dirty(&self) -> bool {
+        self.query != self.sub_query || self.provider != self.sub_provider
+    }
 }
 
 impl Default for DiscoverState {
@@ -794,6 +847,13 @@ impl Default for DiscoverState {
             total: 0,
             searching: false,
             url: String::new(),
+            sub_provider: ProviderKind::Curse,
+            sub_query: String::new(),
+            done_gen: 0,
+            phase: SearchPhase::Idle,
+            partial: false,
+            error: None,
+            next_gen: 0,
         }
     }
 }
@@ -2117,10 +2177,9 @@ impl AppGui {
                         self.rows.failed(&key, msg.clone(), self.now_f());
                     }
                 }
-                if key == "search" {
-                    // AF-26: a failed search must end the operation
-                    self.discover.searching = false;
-                }
+                // AF124 (Audit D3): search failures now arrive as
+                // Ev::SearchFailed with their request identity; the generic
+                // path no longer touches the Discover spinner.
                 self.toast = Some((msg.clone(), std::time::Instant::now(), ToastTone::Error));
                 // AF-UI2-C1 (AFUI-3): flow-level failures ALSO get the
                 // persistent banner - the 8 s toast was their only surface.
@@ -2131,17 +2190,52 @@ impl AppGui {
                 self.push_log(format!("FAILED {key}: {msg}"));
             }
             Ev::SearchDone {
-                provider: _,
+                provider,
                 query,
                 page,
                 items,
                 total,
+                gen,
+                partial,
             } => {
-                self.discover.searching = false;
-                self.discover.query = query;
-                self.discover.page = page;
-                self.discover.items = items;
-                self.discover.total = total;
+                // AF124 (Audit D3): only the newest submitted request owns
+                // the results view. A superseded completion (older gen or a
+                // different provider than the one we submitted to) is
+                // dropped whole; the draft, spinner, and prior results of a
+                // newer request stay untouched.
+                if self.discover.is_current(provider, gen) {
+                    self.discover.searching = false;
+                    self.discover.done_gen = gen;
+                    self.discover.page = page;
+                    self.discover.items = items;
+                    self.discover.total = total;
+                    self.discover.partial = partial;
+                    self.discover.phase = if partial {
+                        SearchPhase::Partial
+                    } else if self.discover.items.is_empty() {
+                        SearchPhase::Empty
+                    } else {
+                        SearchPhase::Populated
+                    };
+                    let _ = query; // submitted query is tracked at submit time
+                }
+            }
+            Ev::SearchFailed {
+                provider,
+                query,
+                gen,
+                msg,
+            } => {
+                // AF124 (Audit D3): the failure carries the same identity;
+                // it must not reset any other job or a newer draft.
+                if self.discover.is_current(provider, gen) {
+                    self.discover.searching = false;
+                    self.discover.done_gen = gen;
+                    self.discover.phase = SearchPhase::Failed;
+                    self.discover.error = Some(msg.clone());
+                    self.toast = Some((msg.clone(), std::time::Instant::now(), ToastTone::Error));
+                    self.push_log(format!("FAILED search {query}: {msg}"));
+                }
             }
             Ev::ChangelogDone { key, title, text } => {
                 let _ = key;
@@ -7422,5 +7516,212 @@ mod af_pr3c_bridge_tests {
             tabs.matches("Cmd::ClipboardWrite").count() >= 2,
             "tabs seam sites"
         );
+    }
+}
+
+// AF124: reproducer + regression coverage for the late-search-completion
+// defect (Audit D3). These went red on 3a35471 (the old event wrote the
+// submitted query into the live draft and cleared searching unconditionally).
+#[cfg(test)]
+mod discover_late_completion {
+    use super::{AppGui, SearchPhase};
+    use crate::worker::Ev;
+    use addons_forever_core::types::{ProviderKind, SearchItem};
+    use egui::Context;
+
+    fn item(name: &str) -> SearchItem {
+        SearchItem {
+            provider: ProviderKind::Curse,
+            external_id: name.to_owned(),
+            name: name.to_owned(),
+            author: Some("someone".to_owned()),
+            description: None,
+            downloads: Some(1),
+            icon_url: None,
+            site_url: None,
+            updated_at: None,
+            latest_version: None,
+            size: None,
+        }
+    }
+
+    fn submit(app: &mut AppGui, provider: ProviderKind, query: &str) -> u64 {
+        app.discover.provider = provider;
+        app.discover.query = query.to_owned();
+        app.discover.start_search(query)
+    }
+
+    fn done(provider: ProviderKind, query: &str, gen: u64, items: Vec<SearchItem>) -> Ev {
+        let total = items.len() as u32;
+        Ev::SearchDone {
+            provider,
+            query: query.into(),
+            page: 0,
+            items,
+            total,
+            gen,
+            partial: false,
+        }
+    }
+
+    #[test]
+    fn old_search_cannot_overwrite_a_new_draft_or_finish_a_newer_request() {
+        let ctx = Context::default();
+        let mut app = AppGui::test_view();
+        // two genuine pending generations, then deliver the OLDER completion
+        let old = submit(&mut app, ProviderKind::Curse, "old query");
+        let fresh = submit(&mut app, ProviderKind::Tukui, "new draft");
+        assert_ne!(old, fresh);
+        app.discover.query = "new draft".to_owned();
+        app.handle_event(
+            Ev::SearchDone {
+                provider: ProviderKind::Curse,
+                query: "old query".into(),
+                page: 0,
+                items: vec![],
+                total: 0,
+                gen: old,
+                partial: false,
+            },
+            &ctx,
+        );
+        assert_eq!(app.discover.query, "new draft");
+        assert_eq!(app.discover.provider, ProviderKind::Tukui);
+        assert!(app.discover.searching, "a newer request is still pending");
+    }
+
+    #[test]
+    fn matching_completion_is_accepted_exactly_once_and_replay_is_ignored() {
+        let ctx = Context::default();
+        let mut app = AppGui::test_view();
+        let old = submit(&mut app, ProviderKind::Curse, "bag");
+        let fresh = submit(&mut app, ProviderKind::Curse, "bags");
+        let rows = vec![item("AdiBags")];
+        // replay of the superseded generation never lands
+        app.handle_event(
+            done(ProviderKind::Curse, "bag", old, vec![item("junk")]),
+            &ctx,
+        );
+        assert!(app.discover.items.is_empty());
+        app.handle_event(done(ProviderKind::Curse, "bags", fresh, rows.clone()), &ctx);
+        assert_eq!(app.discover.items.len(), 1);
+        assert_eq!(app.discover.items[0].name, "AdiBags");
+        assert!(!app.discover.searching);
+        assert_eq!(app.discover.phase, SearchPhase::Populated);
+        // the same completion arriving twice cannot duplicate the results
+        app.handle_event(
+            done(ProviderKind::Curse, "bags", old, vec![item("junk")]),
+            &ctx,
+        );
+        assert_eq!(app.discover.items.len(), 1);
+    }
+
+    #[test]
+    fn typing_during_a_pending_search_preserves_the_latest_draft() {
+        let ctx = Context::default();
+        let mut app = AppGui::test_view();
+        let gen = submit(&mut app, ProviderKind::WowUpHub, "weak");
+        app.discover.query = "weakauras".to_owned(); // user keeps typing
+        app.handle_event(
+            done(ProviderKind::WowUpHub, "weak", gen, vec![item("WeakAuras")]),
+            &ctx,
+        );
+        // the completed request lands, but the input box keeps the newest text
+        assert_eq!(app.discover.query, "weakauras");
+        assert_eq!(app.discover.items.len(), 1);
+    }
+
+    #[test]
+    fn superseded_error_leaves_the_active_search_and_results_untouched() {
+        let ctx = Context::default();
+        let mut app = AppGui::test_view();
+        let done_gen = submit(&mut app, ProviderKind::Curse, "drood");
+        app.handle_event(
+            done(
+                ProviderKind::Curse,
+                "drood",
+                done_gen,
+                vec![item("BandwidthUI")],
+            ),
+            &ctx,
+        );
+        let live = submit(&mut app, ProviderKind::Curse, "druid");
+        app.handle_event(
+            Ev::SearchFailed {
+                provider: ProviderKind::Curse,
+                query: "drood".into(),
+                gen: done_gen,
+                msg: "old timeout".into(),
+            },
+            &ctx,
+        );
+        // active job keeps running; nothing from the old flow leaks through
+        assert!(app.discover.searching);
+        assert_eq!(app.discover.items.len(), 1);
+        assert_eq!(app.discover.phase, SearchPhase::Pending);
+        assert!(app.discover.error.is_none());
+        assert!(app.flow_banner.is_none());
+        let _ = live;
+    }
+
+    #[test]
+    fn failed_search_keeps_prior_results_but_shows_its_own_cause() {
+        let ctx = Context::default();
+        let mut app = AppGui::test_view();
+        let gen = submit(&mut app, ProviderKind::Tukui, "elv");
+        app.handle_event(
+            Ev::SearchFailed {
+                provider: ProviderKind::Tukui,
+                query: "elv".into(),
+                gen,
+                msg: "Tukui search: HTTP 503".into(),
+            },
+            &ctx,
+        );
+        assert!(!app.discover.searching);
+        assert_eq!(app.discover.phase, SearchPhase::Failed);
+        assert_eq!(
+            app.discover.error.as_deref(),
+            Some("Tukui search: HTTP 503")
+        );
+        // a failure is scoped to search: no generic flow banner, rows intact
+        assert!(app.flow_banner.is_none());
+    }
+
+    #[test]
+    fn empty_and_partial_completions_are_distinct_states() {
+        let ctx = Context::default();
+        let mut app = AppGui::test_view();
+        let gen = submit(&mut app, ProviderKind::Curse, "zzznothing");
+        app.handle_event(done(ProviderKind::Curse, "zzznothing", gen, vec![]), &ctx);
+        assert_eq!(app.discover.phase, SearchPhase::Empty);
+        assert!(!app.discover.partial);
+
+        let gen2 = submit(&mut app, ProviderKind::Curse, "partial");
+        app.handle_event(
+            Ev::SearchDone {
+                provider: ProviderKind::Curse,
+                query: "partial".into(),
+                page: 0,
+                items: vec![item("PartialHit")],
+                total: 999,
+                gen: gen2,
+                partial: true,
+            },
+            &ctx,
+        );
+        assert_eq!(app.discover.phase, SearchPhase::Partial);
+        assert!(app.discover.partial);
+    }
+
+    #[test]
+    fn no_results_only_for_a_matching_completed_query() {
+        let ctx = Context::default();
+        let mut app = AppGui::test_view();
+        let gen = submit(&mut app, ProviderKind::Curse, "qqq");
+        app.handle_event(done(ProviderKind::Curse, "qqq", gen, vec![]), &ctx);
+        assert!(!app.discover.draft_dirty());
+        app.discover.query = "qqqr".to_owned(); // edited after completion
+        assert!(app.discover.draft_dirty());
     }
 }

@@ -8,8 +8,8 @@
 //! recipe from `Skin/Guide.txt`, and the font registration.
 //!
 //! Every texture draw here is DECORATION painted behind/around real egui
-//! widgets: interaction geometry, Responses, focus, and accessibility
-//! metadata stay egui's own. The skin applies to the Dark appearance (the
+//! widgets. Interaction geometry, Responses, focus and accessibility
+//! metadata stay with egui. The skin applies to the Dark appearance (the
 //! brief's subject); Light keeps the pre-redesign chrome.
 //!
 //! The layer is delivered incrementally across the redesign phases (shell ->
@@ -20,13 +20,12 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions};
 
 /// The bundled artwork. 2x transparent skins under `assets/skin/` (the brief
 /// ships them at two pixels per logical point).
 pub mod art {
     pub const FRAME: &[u8] = include_bytes!("../../../assets/skin/frame.png");
-    pub const DISCOVER: &[u8] = include_bytes!("../../../assets/skin/discover.png");
     pub const BOOK: &[u8] = include_bytes!("../../../assets/skin/book.png");
     pub const ICONS: &[u8] = include_bytes!("../../../assets/skin/icons.png");
     pub const MARKS: &[u8] = include_bytes!("../../../assets/skin/marks.png");
@@ -210,15 +209,8 @@ fn decode_png(bytes: &[u8]) -> ColorImage {
             buf = rgba;
         }
     }
-    let mut img = ColorImage::from_rgba_unmultiplied([w, h], &buf);
-    for p in img.pixels.iter_mut() {
-        let [r, g, b, a] = p.to_array();
-        if a != 255 {
-            let m = |v: u8| ((v as u16 * a as u16) / 255) as u8;
-            *p = Color32::from_rgba_premultiplied(m(r), m(g), m(b), a);
-        }
-    }
-    img
+    // Straight PNG bytes. ColorImage performs the premultiplication.
+    ColorImage::from_rgba_unmultiplied([w, h], &buf)
 }
 
 /// The decoded, uploaded textures. Linear filtering: the skin art is
@@ -242,7 +234,6 @@ pub struct SkinTextures {
     box_checked: TextureHandle,
     box_some: TextureHandle,
     scroll_thumb: TextureHandle,
-    discover: TextureHandle,
     book: TextureHandle,
     icons: TextureHandle,
     marks: TextureHandle,
@@ -272,7 +263,6 @@ impl SkinTextures {
             box_checked: tex("af-skin-checked", art::CHECKED),
             box_some: tex("af-skin-some", art::SOME),
             scroll_thumb: tex("af-skin-scroll-thumb", art::SCROLL_THUMB),
-            discover: tex("af-skin-discover", art::DISCOVER),
             book: tex("af-skin-book", art::BOOK),
             icons: tex("af-skin-icons", art::ICONS),
             marks: tex("af-skin-marks", art::MARKS),
@@ -389,7 +379,6 @@ pub mod px {
     pub const FRAME: [u32; 2] = [1536, 1024];
     pub const FLOURISH: [u32; 2] = [384, 32];
     pub const WORDMARK: [u32; 2] = [1456, 124];
-    pub const DISCOVER: [u32; 2] = [1672, 941];
     pub const BOOK: [u32; 2] = [1536, 1024];
 }
 
@@ -436,9 +425,6 @@ impl SkinTextures {
     pub fn flourish(&self) -> &TextureHandle {
         &self.flourish
     }
-    pub fn discover(&self) -> &TextureHandle {
-        &self.discover
-    }
     pub fn book(&self) -> &TextureHandle {
         &self.book
     }
@@ -476,81 +462,40 @@ impl SkinTextures {
         );
     }
 
-    /// Paint the whole-client background: the steel rails and leather field
-    /// from `frame.png`, nine-sliced with the corner/crest art held at a
-    /// fixed footprint (the rails and the leather stretch; the gryphons
-    /// never stretch into the controls - the guide's rule).
+    /// Source and destination share all grid edges. The sapphire already
+    /// exists in frame.png. Only the two plain rail spans absorb extra width.
     pub fn paint_background(&self, painter: &egui::Painter, rect: Rect) {
-        if rect.area() <= 0.0 {
+        let w = rect.width();
+        let h = rect.height();
+        if w <= 0.0 || h <= 0.0 || !w.is_finite() || !h.is_finite() {
             return;
         }
-        // Corner zone: the gryphon + knot art in source px.
-        let art_w = 340.0f32;
-        let art_h = 290.0f32;
-        // The mockups draw the art at a fixed ~42% of its source px; wide
-        // or tall windows keep that footprint, tiny windows shrink it so the
-        // zones never overlap (clamp caps to half the destination).
-        let s = (rect.width() / 1440.0)
-            .min(rect.height() / 1040.0)
-            .clamp(0.30, 0.44);
-        let cap_x = (art_w * s).min(rect.width() / 2.0);
-        let cap_y = (art_h * s).min(rect.height() / 2.0);
-        let (iw, ih) = (px::FRAME[0] as f32, px::FRAME[1] as f32);
-        let us = [0.0, art_w / iw, 1.0 - art_w / iw, 1.0];
-        let vs = [0.0, art_h / ih, 1.0 - (art_h * 0.98) / ih, 1.0];
-        let xs = [
-            rect.min.x,
-            rect.min.x + cap_x,
-            rect.max.x - cap_x,
-            rect.max.x,
-        ];
-        let ys = [
-            rect.min.y,
-            rect.min.y + cap_y,
-            rect.max.y - cap_y,
-            rect.max.y,
-        ];
+        let ppp = painter.ctx().pixels_per_point();
+        let snap = |p: f32| (p * ppp).round() / ppp;
+        let s = 0.94_f32.min(w / 1536.0).min(h / 1024.0);
+        let x = [
+            0.0,
+            240.0 * s,
+            w * 0.5 - 158.0 * s,
+            w * 0.5 + 158.0 * s,
+            w - 240.0 * s,
+            w,
+        ]
+        .map(|v| snap(rect.min.x + v));
+        let y = [0.0, 204.0 * s, h - 124.0 * s, h].map(|v| snap(rect.min.y + v));
+        let u = [0.0_f32, 240.0, 610.0, 926.0, 1296.0, 1536.0].map(|v| v / 1536.0);
+        let v = [0.0_f32, 204.0, 900.0, 1024.0].map(|p| p / 1024.0);
         let id = self.frame.id();
-        for i in 0..3 {
-            for j in 0..3 {
-                let (x0, y0) = (xs[i].min(xs[i + 1]), ys[j].min(ys[j + 1]));
-                let (x1, y1) = (xs[i + 1].max(x0), ys[j + 1].max(y0));
-                if x1 - x0 <= 0.0 || y1 - y0 <= 0.0 {
+        for j in 0..3 {
+            for i in 0..5 {
+                if x[i] >= x[i + 1] || y[j] >= y[j + 1] {
                     continue;
                 }
-                let r = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
-                // the middle cell samples a CLEAN leather patch (not the
-                // image center: the watermark crest lives there).
-                let uv = if i == 1 && j == 1 {
-                    Rect::from_min_max(
-                        Pos2::new(120.0 / iw, 320.0 / ih),
-                        Pos2::new(540.0 / iw, 650.0 / ih),
-                    )
-                } else {
-                    Rect::from_min_max(Pos2::new(us[i], vs[j]), Pos2::new(us[i + 1], vs[j + 1]))
-                };
-                painter.image(id, r, uv, Color32::WHITE);
+                let dst = Rect::from_min_max(Pos2::new(x[i], y[j]), Pos2::new(x[i + 1], y[j + 1]));
+                let uv = Rect::from_min_max(Pos2::new(u[i], v[j]), Pos2::new(u[i + 1], v[j + 1]));
+                painter.image(id, dst, uv, Color32::WHITE);
             }
         }
-        // The winged sapphire crest: fixed footprint, centered on the top
-        // rail (the nine-slice top edge already stretched the rail texture;
-        // the crest is painted back over it, un-stretched).
-        let crest_w = 300.0 * s * 1.6;
-        let crest_h = 96.0 * s * 1.6;
-        let cx = rect.center().x;
-        let crest = Rect::from_center_size(
-            Pos2::new(cx, rect.min.y + crest_h / 2.0),
-            Vec2::new(crest_w, crest_h),
-        );
-        painter.image(
-            id,
-            crest,
-            Rect::from_min_max(
-                Pos2::new((iw / 2.0 - 170.0) / iw, 0.0),
-                Pos2::new((iw / 2.0 + 170.0) / iw, 104.0 / ih),
-            ),
-            Color32::WHITE,
-        );
     }
 }
 
@@ -949,10 +894,73 @@ pub mod ctl {
         )
     }
 
-    /// A nine-sliced button in the running layout: the face + the real egui
-    /// button (frame off) share the same rect, so the glyph centers exactly
-    /// over the art. The returned Response is the real button's.
-    #[allow(clippy::too_many_arguments)] // a cohesive control painter (part, ink, box, mark)
+    /// One native button owns input and accessibility. Paint inside the
+    /// allocated Response even in a centered, tall or right-to-left row.
+    #[allow(clippy::too_many_arguments)]
+    fn face_button(
+        ui: &mut egui::Ui,
+        part: Part,
+        label: &str,
+        font: &FontId,
+        ink: Color32,
+        min_size: egui::Vec2,
+        pad_x: f32,
+        enabled: bool,
+        mark: Option<&str>,
+    ) -> egui::Response {
+        let active = enabled && ui.is_enabled();
+        let fg = if active { ink } else { disabled_ink(ink) };
+        let dots = matches!(label, "⋯" | "⋮");
+        let text = if dots { "" } else { label };
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), fg));
+        let text_w = if text.is_empty() {
+            0.0
+        } else {
+            galley.size().x
+        };
+        let h = min_size.y.max(galley.size().y + 6.0);
+        let symbol = if mark.is_some() { h * 0.46 } else { 0.0 };
+        let gap = if mark.is_some() && !text.is_empty() {
+            6.0
+        } else {
+            0.0
+        };
+        let group = if dots { 16.0 } else { symbol + gap + text_w };
+        let size = egui::vec2(min_size.x.max(group + 2.0 * pad_x), h);
+        let resp = ui.add_enabled(enabled, egui::Button::new("").frame(false).min_size(size));
+        let name = if dots {
+            "More actions"
+        } else if label.is_empty() {
+            mark.unwrap_or("Action")
+        } else {
+            label
+        };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, active, name.to_owned()));
+        let r = resp.rect;
+        let c = r.center();
+        let left = c.x - group * 0.5;
+        paint_face(ui, part, r, !active);
+        let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+        if let Some(key) = mark {
+            let square = Rect::from_center_size(
+                Pos2::new(left + symbol * 0.5, c.y),
+                egui::vec2(symbol, symbol),
+            );
+            textures(ui.ctx()).paint_mark(&p, square, key, fg);
+        }
+        if dots {
+            for dx in [-5.0, 0.0, 5.0] {
+                p.circle(Pos2::new(c.x + dx, c.y), 1.5, fg, Stroke::NONE);
+            }
+        } else if !text.is_empty() {
+            let origin = Pos2::new(left + symbol + gap, c.y - galley.size().y * 0.5);
+            p.galley(origin, galley, fg);
+        }
+        paint_state(ui, r, State::of(&resp, active));
+        resp
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn button(
         ui: &mut egui::Ui,
         part: Part,
@@ -964,45 +972,17 @@ pub mod ctl {
         enabled: bool,
         mark: Option<&str>,
     ) -> egui::Response {
-        let text_w = ui
-            .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), ink))
-            .size()
-            .x;
-        let icon = mark.map(|_| min_h * 0.46 + 6.0);
-        let size = egui::vec2(text_w + 2.0 * pad_x + icon.unwrap_or(0.0), min_h);
-        let mut rect = ui.available_rect_before_wrap();
-        rect.max = rect.min + size;
-        // face first (behind the glyph); a disabled control mutes the face
-        paint_face(ui, part, rect, !enabled);
-        if let Some(m) = mark {
-            let tex = textures(ui.ctx());
-            let isz = min_h * 0.46;
-            // the glyph centers in the whole rect; sit the icon just left of
-            // it (a small gap) so icon + label read as one centered group
-            let text_left = rect.center().x - text_w / 2.0;
-            let slot = Rect::from_min_size(
-                Pos2::new(text_left - isz - 6.0, rect.center().y - isz / 2.0),
-                egui::vec2(isz, isz),
-            );
-            tex.paint_mark(ui.painter(), slot, m, ink);
-        }
-        // the real button: its `min_size` is exactly `size`, so the plain
-        // sequential add allocates the same rect `rect` the face was painted
-        // on (the cursor is at `rect.min`); the frame is off - the art is the
-        // face; the glyph centers over it. add_enabled keeps the disabled
-        // semantics (inert click + the muted response), keyboard + a11y intact.
-        let btn = egui::Button::new(
-            egui::RichText::new(label)
-                .font(font.clone())
-                .color(if enabled { ink } else { disabled_ink(ink) }),
+        face_button(
+            ui,
+            part,
+            label,
+            font,
+            ink,
+            egui::vec2(0.0, min_h),
+            pad_x,
+            enabled,
+            mark,
         )
-        .frame(false)
-        .min_size(size);
-        let resp = ui.add_enabled(enabled, btn);
-        // state overlays ride the response (border only; the glyph stays)
-        let st = State::of(&resp, enabled);
-        paint_state(ui, rect, st);
-        resp
     }
 
     /// A recessed field well behind a real egui `TextEdit` (native caret,
@@ -1036,14 +1016,7 @@ pub mod ctl {
         }
     }
 
-    /// The neutral row verb: a nine-sliced `slim`/`update` face behind the
-    /// SAME frameless button egui's `small_button` would have allocated. The
-    /// box is measured off the very galley the widget paints, using the
-    /// widget's own `Button` text style (the classic `small_button` label
-    /// face) - so the cursor advances EXACTLY as the classic path: the
-    /// Actions-column math and `remove_fits_inline` stay bit-identical, and
-    /// only the face + ink change. `small` zeroes the top/bottom margin, so
-    /// the box is the text advance + two horizontal button paddings.
+    /// The column budget should use this same font and padding.
     pub fn row_verb(
         ui: &mut egui::Ui,
         part: Part,
@@ -1051,46 +1024,18 @@ pub mod ctl {
         ink: Color32,
         enabled: bool,
     ) -> egui::Response {
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let pad_x = ui.spacing().button_padding.x;
-        // the three-dot "more" verb: the skin faces carry no U+22EF glyph, so
-        // paint the dots as three marks. The BOX stays the single-glyph width
-        // the classic `⋯` allocates, so the Actions-column overflow budget and
-        // the fold decision are unchanged. The a11y name rides the Response.
-        let dots = label.chars().all(|c| "\u{22ef}\u{22ee}".contains(c));
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), ink));
-        let size = egui::vec2(galley.size().x + 2.0 * pad_x, galley.size().y);
-        let mut rect = ui.available_rect_before_wrap();
-        rect.max = rect.min + size;
-        paint_face(ui, part, rect, !enabled);
-        if dots {
-            let p = ui.painter();
-            let ink = if enabled { ink } else { disabled_ink(ink) };
-            let r = (size.y * 0.085).max(1.5);
-            let step = (size.x - 2.0 * pad_x).max(6.0) / 3.0;
-            let x0 = rect.center().x - step;
-            for k in 0..3 {
-                p.circle(
-                    Pos2::new(x0 + k as f32 * step, rect.center().y),
-                    r,
-                    ink,
-                    egui::Stroke::NONE,
-                );
-            }
-        }
-        let shown = if dots { "" } else { label };
-        let btn = egui::Button::new(egui::RichText::new(shown).font(font).color(if enabled {
-            ink
-        } else {
-            disabled_ink(ink)
-        }))
-        .frame(false)
-        .small()
-        .min_size(size);
-        let resp = ui.add_enabled(enabled, btn);
-        let st = State::of(&resp, enabled);
-        paint_state(ui, rect, st);
-        resp
+        let pad = ui.spacing().button_padding.x;
+        button(
+            ui,
+            part,
+            label,
+            &super::font::row_action(),
+            ink,
+            26.0,
+            pad,
+            enabled,
+            None,
+        )
     }
 
     /// A `panel.png` nine-slice behind an egui panel/dialog body.
@@ -1387,40 +1332,6 @@ pub mod ctl {
         (a as f32 + (b as f32 - a as f32) * t).round() as u8
     }
 
-    /// Channel-wise (incl. alpha) colour lerp for the skin's gradients.
-    fn lerp4(a: Color32, b: Color32, t: f32) -> Color32 {
-        let [ar, ag, ab, aa] = a.to_array();
-        let [br, bg, bb, ba] = b.to_array();
-        Color32::from_rgba_premultiplied(
-            lerp(ar, br, t),
-            lerp(ag, bg, t),
-            lerp(ab, bb, t),
-            lerp(aa, ba, t),
-        )
-    }
-
-    /// A horizontal gradient band (the navy wash behind the Discover empty
-    /// state, the very-low-opacity landscape fade under the Log text).
-    fn h_gradient(p: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
-        if rect.area() <= 0.0 {
-            return;
-        }
-        let n = 72u32;
-        let w = rect.width() / n as f32;
-        for i in 0..n {
-            let t = i as f32 / (n as f32 - 1.0);
-            let x0 = rect.min.x + i as f32 * w;
-            p.rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(x0, rect.min.y),
-                    Pos2::new(x0 + w + 0.5, rect.max.y),
-                ),
-                0.0,
-                lerp4(left, right, t),
-            );
-        }
-    }
-
     /// Strip the widget chrome for one skinned add (the mutate -> add ->
     /// restore pair the phase-2/3 toolbars use): every interactive class
     /// goes transparent + unstroked so the nine-slice art is the whole face.
@@ -1437,7 +1348,6 @@ pub mod ctl {
             cls.bg_stroke = Stroke::NONE;
             cls.fg_stroke = Stroke::NONE;
         }
-        vs.selection.bg_fill = Color32::TRANSPARENT;
         vs.override_text_color = Some(ink);
         std::mem::replace(ui.visuals_mut(), vs)
     }
@@ -1466,10 +1376,7 @@ pub mod ctl {
         ));
     }
 
-    /// A fixed-size nine-sliced button (the classic `add_sized` box): the
-    /// face + the real frameless egui button share the exact rect, so the
-    /// cursor advances EXACTLY as the classic path; only the face moves.
-    #[allow(clippy::too_many_arguments)] // same cohesive signature as `button`
+    #[allow(clippy::too_many_arguments)]
     pub fn button_at(
         ui: &mut egui::Ui,
         part: Part,
@@ -1480,55 +1387,10 @@ pub mod ctl {
         enabled: bool,
         mark: Option<&str>,
     ) -> egui::Response {
-        let mut rect = ui.available_rect_before_wrap();
-        rect.max = rect.min + size;
-        paint_face(ui, part, rect, !enabled);
-        if let Some(m) = mark {
-            let tex = textures(ui.ctx());
-            let isz = size.y * 0.46;
-            let text_w = ui
-                .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), ink))
-                .size()
-                .x;
-            // a label-only control centers the group; a bare mark centers IT
-            let text_left = if label.is_empty() {
-                rect.center().x
-            } else {
-                rect.center().x - text_w / 2.0
-            };
-            let slot = Rect::from_min_size(
-                if label.is_empty() {
-                    Pos2::new(text_left - isz / 2.0, rect.center().y - isz / 2.0)
-                } else {
-                    Pos2::new(text_left - isz - 6.0, rect.center().y - isz / 2.0)
-                },
-                egui::vec2(isz, isz),
-            );
-            tex.paint_mark(
-                ui.painter(),
-                slot,
-                m,
-                if enabled { ink } else { disabled_ink(ink) },
-            );
-        }
-        let btn = egui::Button::new(
-            egui::RichText::new(label)
-                .font(font.clone())
-                .color(if enabled { ink } else { disabled_ink(ink) }),
-        )
-        .frame(false)
-        .min_size(size);
-        let resp = ui.add_enabled(enabled, btn);
-        let st = State::of(&resp, enabled);
-        paint_state(ui, rect, st);
-        resp
+        face_button(ui, part, label, font, ink, size, 5.0, enabled, mark)
     }
 
-    /// A nine-sliced button in a RIGHT-to-LEFT row (the Settings action
-    /// bar): the button is placed via `allocate_ui`, whose allocation is
-    /// direction-aware (it hugs the right edge in an RTL row), so the face
-    /// and the real widget share EXACTLY the same rect - no pre-paint drift.
-    #[allow(clippy::too_many_arguments)] // same cohesive signature as `button`
+    #[allow(clippy::too_many_arguments)]
     pub fn button_rtl(
         ui: &mut egui::Ui,
         part: Part,
@@ -1540,47 +1402,7 @@ pub mod ctl {
         enabled: bool,
         mark: Option<&str>,
     ) -> egui::Response {
-        let text_w = ui
-            .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), ink))
-            .size()
-            .x;
-        let icon = mark.map(|_| min_h * 0.46 + 6.0);
-        let size = egui::vec2(text_w + 2.0 * pad_x + icon.unwrap_or(0.0), min_h);
-        let resp = ui
-            .allocate_ui(size, |ui| {
-                let rect = ui.max_rect();
-                paint_face(ui, part, rect, !enabled);
-                if let Some(m) = mark {
-                    let tex = textures(ui.ctx());
-                    let isz = min_h * 0.46;
-                    let text_left = rect.center().x - text_w / 2.0;
-                    let slot = Rect::from_min_size(
-                        Pos2::new(text_left - isz - 6.0, rect.center().y - isz / 2.0),
-                        egui::vec2(isz, isz),
-                    );
-                    tex.paint_mark(
-                        ui.painter(),
-                        slot,
-                        m,
-                        if enabled { ink } else { disabled_ink(ink) },
-                    );
-                }
-                let mut l = egui::Layout::centered_and_justified(egui::Direction::TopDown);
-                l.cross_align = egui::Align::Center;
-                let btn = egui::Button::new(
-                    egui::RichText::new(label)
-                        .font(font.clone())
-                        .color(if enabled { ink } else { disabled_ink(ink) }),
-                )
-                .frame(false)
-                .min_size(rect.size());
-                let r = ui.with_layout(l, |ui| ui.add_enabled(enabled, btn)).inner;
-                let st = State::of(&r, enabled);
-                paint_state(ui, rect, st);
-                r
-            })
-            .inner;
-        resp
+        button(ui, part, label, font, ink, min_h, pad_x, enabled, mark)
     }
 
     /// The green state-word check (03/04/05 "Installed" / "Saved" / the Log
@@ -1664,53 +1486,6 @@ pub mod ctl {
         );
     }
 
-    /// The Discover empty-state landscape (02): `discover.png` into the
-    /// panel at full width with the guide's vertical source crop
-    /// (y 85-878 px), the mockup's translucent navy wash behind the text
-    /// fading to transparent toward the middle, and the panel keyline.
-    pub fn landscape_panel(ui: &egui::Ui, rect: Rect, wash: bool) {
-        if rect.area() <= 0.0 {
-            return;
-        }
-        let tex = textures(ui.ctx());
-        let uv = Rect::from_min_max(Pos2::new(0.0, 85.0 / 941.0), Pos2::new(1.0, 878.0 / 941.0));
-        ui.painter()
-            .image(tex.discover().id(), rect, uv, Color32::WHITE);
-        if wash {
-            // translucent navy behind the left text, fading to the middle
-            let band = Rect::from_min_max(
-                rect.min,
-                Pos2::new(rect.min.x + rect.width() * 0.62, rect.max.y),
-            );
-            h_gradient(
-                ui.painter(),
-                band,
-                Color32::from_rgb(0x08, 0x0C, 0x1C).linear_multiply(0.82),
-                Color32::TRANSPARENT,
-            );
-        }
-        let p = ui.painter();
-        p.rect_stroke(
-            rect.shrink(0.5),
-            2.0,
-            Stroke::new(1.0, ink::GOLD.linear_multiply(0.7)),
-            egui::StrokeKind::Inside,
-        );
-        for c in [rect.min, rect.max].into_iter().chain([
-            Pos2::new(rect.max.x, rect.min.y),
-            Pos2::new(rect.min.x, rect.max.y),
-        ]) {
-            let ix = if c.x == rect.min.x { 6.5 } else { -6.5 };
-            let iy = if c.y == rect.min.y { 6.5 } else { -6.5 };
-            p.circle(
-                Pos2::new(c.x + ix, c.y + iy),
-                2.2,
-                ink::GOLD.linear_multiply(0.85),
-                Stroke::NONE,
-            );
-        }
-    }
-
     /// The brass ring that turns the empty-state pixel art into the mockup's
     /// medallion (a dark disc + keyline + brass bevel around the image).
     pub fn art_ring(ui: &egui::Ui, rect: Rect) {
@@ -1752,50 +1527,10 @@ pub mod ctl {
         }
     }
 
-    /// The Log surface (05): the guide's `#0C1015` field, the mockup's gold
-    /// keyline + corner rivets, and the landscape faded into the LOWER edge
-    /// at very low opacity (the text rows ride above the solid field).
-    pub fn log_surface(ui: &egui::Ui, rect: Rect, faded: bool) {
+    /// Keep a solid background behind every line in the session log.
+    pub fn log_surface(ui: &egui::Ui, rect: Rect) {
         let p = ui.painter();
         p.rect_filled(rect, 2.0, ink::LOG);
-        if faded && rect.height() > 220.0 {
-            let tex = textures(ui.ctx());
-            let fh = rect.height() * 0.34;
-            let band = Rect::from_min_max(
-                Pos2::new(rect.min.x + 1.0, rect.max.y - fh),
-                Pos2::new(rect.max.x - 1.0, rect.max.y - 1.0),
-            );
-            let uv =
-                Rect::from_min_max(Pos2::new(0.0, 430.0 / 941.0), Pos2::new(1.0, 878.0 / 941.0));
-            // top-to-bottom alpha ramp: transparent at the band's top edge,
-            // "very low opacity" at the panel's bottom edge
-            let strips = 10u32;
-            let sh = band.height() / strips as f32;
-            for i in 0..strips {
-                let t = (i + 1) as f32 / strips as f32;
-                let a = (34.0 * t * t) as u8;
-                let sr = Rect::from_min_max(
-                    Pos2::new(band.min.x, band.min.y + i as f32 * sh),
-                    Pos2::new(band.max.x, band.min.y + (i + 1) as f32 * sh + 0.5),
-                );
-                let suv = Rect::from_min_max(
-                    Pos2::new(0.0, uv.min.y + (uv.height() * i as f32 / strips as f32)),
-                    Pos2::new(1.0, uv.min.y + uv.height() * (i + 1) as f32 / strips as f32),
-                );
-                p.image(tex.discover().id(), sr, suv, Color32::from_white_alpha(a));
-            }
-            // the text stays on the solid field: veil the band back toward
-            // the log colour at the LEFT half (the mockup's scene is right)
-            h_gradient(
-                p,
-                Rect::from_min_max(
-                    band.min,
-                    Pos2::new(band.min.x + band.width() * 0.55, band.max.y),
-                ),
-                ink::LOG,
-                Color32::TRANSPARENT,
-            );
-        }
         p.rect_stroke(
             rect.shrink(0.5),
             2.0,
@@ -1813,40 +1548,6 @@ pub mod ctl {
                 1.8,
                 ink::GOLD.linear_multiply(0.8),
                 Stroke::NONE,
-            );
-        }
-    }
-
-    /// The Help spread (06): `book.png` fitted into the body rect (the
-    /// guide's "fit the book inside the body"); the parchment below the
-    /// book's own extent is continued by stretching its bottom strip so the
-    /// scrolling text never leaves the page.
-    pub fn book_spread(ui: &egui::Ui, rect: Rect, img_h_pt: f32) {
-        if rect.area() <= 0.0 {
-            return;
-        }
-        let tex = textures(ui.ctx());
-        let id = tex.book().id();
-        let book = Rect::from_min_size(
-            rect.min,
-            egui::vec2(rect.width(), img_h_pt.min(rect.height())),
-        );
-        ui.painter().image(
-            id,
-            book,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-        if rect.height() > book.height() + 1.0 {
-            // continue the page: stretch the book's bottom edge strip
-            ui.painter().image(
-                id,
-                Rect::from_min_max(
-                    Pos2::new(rect.min.x, book.max.y),
-                    Pos2::new(rect.max.x, rect.max.y),
-                ),
-                Rect::from_min_max(Pos2::new(0.0, 1.0 - 4.0 / 1024.0), Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
             );
         }
     }
