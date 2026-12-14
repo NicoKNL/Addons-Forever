@@ -601,8 +601,7 @@ fn addons_tab_inner(
         for label in ["Update", "Changelog", "Trace", "Options", "Remove"] {
             verbs += crate::skin::ctl::verb_w(ui, label);
         }
-        content[5] =
-            content[5].max(verbs + 5.0 * crate::design::space::CELL_X + pad);
+        content[5] = content[5].max(verbs + 5.0 * crate::design::space::CELL_X + pad);
     }
     for (i, (slot, label)) in content
         .iter_mut()
@@ -4079,15 +4078,20 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     egui::Panel::bottom("settings-actions").show(ui, |ui| {
         ui.horizontal(|ui| {
             if skin {
-                // the guide's saved/dirty state word (green check + gold
-                // diamond on the SAME live label; warn ink when unsaved)
-                let mut dirty_txt = dirty_state_text(dirty_n);
-                if skin && dirty_n == 0 {
-                    // the check paints in the label's left gutter
-                    dirty_txt = format!("  {dirty_txt}");
+                // AF124 (Audit E3): the saved line is REAL LANES - the check
+                // owns a reserved slot, then the state word, then the
+                // divider diamond, then the filename. Nothing paints on top
+                // of an unallocated glyph any more (the old two-space gutter
+                // + offset paint put the check on the first letter and the
+                // divider on the filename).
+                if dirty_n == 0 {
+                    let (slot, _) =
+                        ui.allocate_at_least(egui::vec2(15.0, 14.0), egui::Sense::hover());
+                    crate::skin::ctl::check_bullet(ui, slot.center(), 7.0);
+                    ui.add_space(4.0);
                 }
                 let lbl = ui.label(
-                    egui::RichText::new(dirty_txt)
+                    egui::RichText::new(dirty_state_text(dirty_n))
                         .color(if dirty_n == 0 {
                             crate::skin::ink::UPDATE
                         } else {
@@ -4095,23 +4099,18 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                         })
                         .strong(),
                 );
-                if dirty_n == 0 {
-                    crate::skin::ctl::check_bullet(
-                        ui,
-                        egui::pos2(lbl.rect.min.x + 8.0, lbl.rect.center().y),
-                        7.0,
-                    );
-                }
-                let ini = ui.label(
+                let _ = lbl;
+                let (dslot, _) = ui.allocate_at_least(egui::vec2(12.0, 8.0), egui::Sense::hover());
+                crate::skin::ctl::diamond(
+                    ui.painter(),
+                    dslot.center(),
+                    2.4,
+                    crate::skin::ink::GOLD,
+                );
+                ui.label(
                     egui::RichText::new("addons-forever.ini")
                         .color(crate::skin::ink::FOLDER)
                         .small(),
-                );
-                crate::skin::ctl::diamond(
-                    ui.painter(),
-                    egui::pos2(lbl.rect.max.x + 10.0, ini.rect.center().y),
-                    2.4,
-                    crate::skin::ink::GOLD,
                 );
             } else {
                 ui.weak(dirty_state_text(dirty_n));
@@ -4546,113 +4545,119 @@ fn sg_client(app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
     // ARC-124: the ctx mirror lets the group painters gate on the skin
     let skin = crate::skin::active(ui.ctx());
     egui::Grid::new("set-paths")
-        .num_columns(3)
-        .spacing([8.0, 6.0])
+        .num_columns(2)
+        .spacing([10.0, 6.0])
         .show(ui, |ui| {
             ui.label("AddOns folder");
-            let mut dir_txt = s.form.app.addons_dir.clone().unwrap_or_default();
-            let r = if skin {
-                sk_edit(
-                    ui,
-                    egui::TextEdit::singleline(&mut dir_txt)
-                        .hint_text(addons_forever_core::config::addons_dir_example()),
-                    crate::design::form::FIELD_W + 16.0,
-                    30.0,
-                )
-            } else {
-                ui.add(
-                    egui::TextEdit::singleline(&mut dir_txt)
-                        .desired_width(crate::design::form::FIELD_W)
-                        .hint_text(addons_forever_core::config::addons_dir_example()),
-                )
-            };
-            // AF-PR3B (item 2): the field's text for the copy shortcut
-            app.register_field_text(r.id, &dir_txt);
-            if r.changed() {
-                s.form.app.addons_dir = Some(dir_txt);
-            }
-            // AF-P3-c spec 1: the native folder picker used to run
-            // MODAL ON THE UI THREAD (rfd::FileDialog::pick_folder here).
-            // Now: click -> Cmd::Dialog -> RfdDialogs on the worker's
-            // blocking thread -> Ev::DialogResult fills the form field.
-            // The button shows the open state and cannot double-open.
-            let browse_open = app.dialog_open.as_ref() == Some(&DialogPurpose::BrowseAddonsDir);
-            let can_pick = app.dialog_open.is_none();
-            // AF-UI2-C2 (AFUI-13): one ellipsis glyph; the open state
-            // keeps its visible cue (the idle label needs none)
-            let browse_lbl = if browse_open {
-                "Browse\u{2026}"
-            } else {
-                "Browse"
-            };
-            let browse = if skin {
-                crate::skin::ctl::button(
-                    ui,
-                    crate::skin::ctl::Part::Steel,
-                    browse_lbl,
-                    &crate::skin::font::row_action(),
-                    crate::skin::ink::GOLD,
-                    crate::design::control::ACTION_MIN_H,
-                    10.0,
+            // AF124 (Audit E1): the field and its buttons are ONE lane -
+            // the edit takes the slack, Browse / Paste / Rescan group on the
+            // trailing edge (they used to scatter across the panel).
+            let lane = ui.available_width();
+            ui.horizontal(|ui| {
+                let mut dir_txt = s.form.app.addons_dir.clone().unwrap_or_default();
+                let r = if skin {
+                    sk_edit(
+                        ui,
+                        egui::TextEdit::singleline(&mut dir_txt)
+                            .hint_text(addons_forever_core::config::addons_dir_example()),
+                        (lane - 176.0).max(180.0),
+                        30.0,
+                    )
+                } else {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dir_txt)
+                            .desired_width((lane - 176.0).max(180.0))
+                            .hint_text(addons_forever_core::config::addons_dir_example()),
+                    )
+                };
+                // AF-PR3B (item 2): the field's text for the copy shortcut
+                app.register_field_text(r.id, &dir_txt);
+                if r.changed() {
+                    s.form.app.addons_dir = Some(dir_txt);
+                }
+                // AF-P3-c spec 1: the native folder picker used to run
+                // MODAL ON THE UI THREAD (rfd::FileDialog::pick_folder here).
+                // Now: click -> Cmd::Dialog -> RfdDialogs on the worker's
+                // blocking thread -> Ev::DialogResult fills the form field.
+                // The button shows the open state and cannot double-open.
+                let browse_open = app.dialog_open.as_ref() == Some(&DialogPurpose::BrowseAddonsDir);
+                let can_pick = app.dialog_open.is_none();
+                // AF-UI2-C2 (AFUI-13): one ellipsis glyph; the open state
+                // keeps its visible cue (the idle label needs none)
+                let browse_lbl = if browse_open {
+                    "Browse\u{2026}"
+                } else {
+                    "Browse"
+                };
+                let browse = if skin {
+                    crate::skin::ctl::button(
+                        ui,
+                        crate::skin::ctl::Part::Steel,
+                        browse_lbl,
+                        &crate::skin::font::row_action(),
+                        crate::skin::ink::GOLD,
+                        crate::design::control::ACTION_MIN_H,
+                        10.0,
+                        can_pick,
+                        Some("folder"),
+                    )
+                } else {
+                    ui.add_enabled(can_pick, egui::Button::new(browse_lbl))
+                };
+                set_a11y_label(
+                    &browse,
+                    egui::Role::Button,
                     can_pick,
-                    Some("folder"),
-                )
-            } else {
-                ui.add_enabled(can_pick, egui::Button::new(browse_lbl))
-            };
-            set_a11y_label(
-                &browse,
-                egui::Role::Button,
-                can_pick,
-                "Browse for the AddOns folder".into(),
-            );
-            if browse.clicked()
-                && crate::app::dialog_click_arms(
-                    &mut app.dialog_open,
-                    DialogPurpose::BrowseAddonsDir,
-                )
-            {
-                s.cmds.push(Cmd::Dialog {
-                    purpose: DialogPurpose::BrowseAddonsDir,
-                });
-            }
-            // AF-P3-c spec 2: clipboard read with the 12x10ms retry
-            // budget (was std::thread::sleep on the UI thread) ->
-            // Cmd::ClipboardRead, result arrives as Ev::ClipboardText.
-            let paste_open = app.clipboard_busy == Some(ClipboardTarget::SettingsDir);
-            let can_paste = app.clipboard_busy.is_none();
-            let paste_lbl = if paste_open { "Paste\u{2026}" } else { "Paste" };
-            let paste = if skin {
-                crate::skin::ctl::button(
-                    ui,
-                    crate::skin::ctl::Part::Steel,
-                    paste_lbl,
-                    &crate::skin::font::row_action(),
-                    crate::skin::ink::GOLD,
-                    crate::design::control::ACTION_MIN_H,
-                    10.0,
+                    "Browse for the AddOns folder".into(),
+                );
+                if browse.clicked()
+                    && crate::app::dialog_click_arms(
+                        &mut app.dialog_open,
+                        DialogPurpose::BrowseAddonsDir,
+                    )
+                {
+                    s.cmds.push(Cmd::Dialog {
+                        purpose: DialogPurpose::BrowseAddonsDir,
+                    });
+                }
+                // AF-P3-c spec 2: clipboard read with the 12x10ms retry
+                // budget (was std::thread::sleep on the UI thread) ->
+                // Cmd::ClipboardRead, result arrives as Ev::ClipboardText.
+                let paste_open = app.clipboard_busy == Some(ClipboardTarget::SettingsDir);
+                let can_paste = app.clipboard_busy.is_none();
+                let paste_lbl = if paste_open { "Paste\u{2026}" } else { "Paste" };
+                let paste = if skin {
+                    crate::skin::ctl::button(
+                        ui,
+                        crate::skin::ctl::Part::Steel,
+                        paste_lbl,
+                        &crate::skin::font::row_action(),
+                        crate::skin::ink::GOLD,
+                        crate::design::control::ACTION_MIN_H,
+                        10.0,
+                        can_paste,
+                        None,
+                    )
+                } else {
+                    ui.add_enabled(can_paste, egui::Button::new(paste_lbl))
+                };
+                set_a11y_label(
+                    &paste,
+                    egui::Role::Button,
                     can_paste,
-                    None,
-                )
-            } else {
-                ui.add_enabled(can_paste, egui::Button::new(paste_lbl))
-            };
-            set_a11y_label(
-                &paste,
-                egui::Role::Button,
-                can_paste,
-                "Paste the AddOns folder path".into(),
-            );
-            if paste.clicked()
-                && crate::app::clipboard_click_arms(
-                    &mut app.clipboard_busy,
-                    ClipboardTarget::SettingsDir,
-                )
-            {
-                s.cmds.push(Cmd::ClipboardRead {
-                    target: ClipboardTarget::SettingsDir,
-                });
-            }
+                    "Paste the AddOns folder path".into(),
+                );
+                if paste.clicked()
+                    && crate::app::clipboard_click_arms(
+                        &mut app.clipboard_busy,
+                        ClipboardTarget::SettingsDir,
+                    )
+                {
+                    s.cmds.push(Cmd::ClipboardRead {
+                        target: ClipboardTarget::SettingsDir,
+                    });
+                }
+            });
             // AF-UI2-C3 (A-12): the visible verb names its target
             if app.paste_note.is_some() {
                 // AF-UI2-C3 (A-12): the two dismiss controls used to
@@ -4671,8 +4676,6 @@ fn sg_client(app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
             if let Some(note) = &app.paste_note {
                 ui.weak(egui::RichText::new(note.clone()).color(tone(ui, Tone::Warn)));
             }
-            ui.end_row();
-
             // live preview of the effective source for this path
             ui.label("");
             match (
@@ -4748,7 +4751,6 @@ fn sg_client(app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
                     ui.weak("auto-detection off, set a path above");
                 }
             };
-            ui.label("");
             ui.end_row();
 
             ui.label("Edition (flavor)");
@@ -5046,25 +5048,32 @@ fn sg_interface(_app: &mut AppGui, ui: &mut egui::Ui, s: &mut SettingsCtx<'_>) {
     ui.horizontal(|ui| {
         ui.label("UI scale");
         let mut sc = s.form.ui.scale;
-        let sr = ui.add(egui::Slider::new(&mut sc, 0.5..=2.5).text("x"));
-        if skin {
-            // the mockup's brass rail: the filled share in gold, a diamond
-            // grip on the handle (decoration over the SAME slider widget)
-            let r = sr.rect;
-            let t = ((sc - 0.5) / 2.0).clamp(0.0, 1.0);
-            let hx = r.min.x + 7.0 + t * (r.width() - 14.0);
-            let cy = r.center().y;
-            let p = ui.painter();
-            p.line_segment(
-                [egui::pos2(r.min.x + 2.0, cy), egui::pos2(r.max.x - 2.0, cy)],
-                egui::Stroke::new(3.0, egui::Color32::from_black_alpha(160)),
+        // AF124 (Audit E2): ONE native slider. The old pass painted a
+        // second full-width track plus a floating diamond ON TOP of the
+        // compound widget (so a native thumb AND a second grip showed, and
+        // the line crossed the value). Now the widget's own visuals carry
+        // the skin (dark inset rail, gold trailing fill, brass handle on
+        // hover/press) and the only decoration is the diamond AT the real
+        // handle - a grip on the knob, never a second knob, never a rail
+        // through the number (the rail ends where the rail ends).
+        let sr = if skin {
+            let mut vs = egui::Visuals::clone(ui.visuals());
+            vs.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x0C, 0x0E, 0x11);
+            vs.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui::Color32::BLACK);
+            vs.selection.bg_fill = crate::skin::ink::GOLD.linear_multiply(0.75);
+            vs.widgets.hovered.bg_fill = egui::Color32::from_rgb(0xC9, 0xA9, 0x5C);
+            vs.widgets.active.bg_fill = crate::skin::ink::FOCUS;
+            let saved = std::mem::replace(ui.visuals_mut(), vs);
+            let r = ui.add(
+                egui::Slider::new(&mut sc, 0.5..=2.5)
+                    .text("x")
+                    .trailing_fill(true),
             );
-            p.line_segment(
-                [egui::pos2(r.min.x + 2.0, cy), egui::pos2(hx, cy)],
-                egui::Stroke::new(1.5, crate::skin::ink::GOLD.linear_multiply(0.85)),
-            );
-            crate::skin::ctl::diamond(p, egui::pos2(hx, cy), 6.0, crate::skin::ink::GOLD);
-        }
+            *ui.visuals_mut() = saved;
+            r
+        } else {
+            ui.add(egui::Slider::new(&mut sc, 0.5..=2.5).text("x"))
+        };
         if sr.changed() {
             s.form.ui.scale = (sc * 4.0).round() / 4.0;
         }

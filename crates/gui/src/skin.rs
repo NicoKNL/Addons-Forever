@@ -1099,8 +1099,7 @@ pub mod ctl {
             f.layout_no_wrap(label.to_owned(), super::font::row_action(), Color32::WHITE)
         })
         .size()
-        .x
-            + 2.0 * pad
+        .x + 2.0 * pad
     }
 
     /// A `panel.png` nine-slice behind an egui panel/dialog body.
