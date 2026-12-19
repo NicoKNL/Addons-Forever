@@ -405,6 +405,10 @@ pub enum Ev {
         gen: u64,
         rev: String,
         image: Result<egui::ColorImage, String>,
+        /// ARC-127 v3: the image is a LOCAL fallback shown because the
+        /// remote fetch failed transiently; the GUI keeps a cooldown so a
+        /// later retry can upgrade to the real project artwork.
+        local_fallback: bool,
     },
     ClipboardText {
         target: ClipboardTarget,
@@ -1770,6 +1774,10 @@ impl Worker {
                 Err(_) => return,
             };
             let current = || epoch.load(std::sync::atomic::Ordering::SeqCst) == issued;
+            // ARC-127 v3: distinguish a transient REMOTE failure (worth a
+            // later retry after the local fallback) from a remote that was
+            // never attempted (offline / no URL / host not allowed).
+            let mut remote_transient_failure = false;
             let remote = if let Some(u) = url.as_deref().filter(|u| {
                 current()
                     && cfg.network.load_project_icons
@@ -1777,9 +1785,13 @@ impl Worker {
                     && addons_forever_core::icons::provider_image_allowed(&ident.provider, u)
             }) {
                 let client = addons_forever_core::net::build_image_client(&ua);
-                addons_forever_core::net::get_image(&client, &ident.provider, u)
-                    .await
-                    .ok()
+                match addons_forever_core::net::get_image(&client, &ident.provider, u).await {
+                    Ok(bytes) => Some(bytes),
+                    Err(_) => {
+                        remote_transient_failure = true;
+                        None
+                    }
+                }
             } else {
                 None
             };
@@ -1789,9 +1801,13 @@ impl Worker {
                         .as_deref()
                         .and_then(|bytes| project_icons::decode_bounded(bytes).ok())
                     {
-                        return Ok(img);
+                        return Ok((img, false));
                     }
+                    // Remote absent (not attempted or failed) or undecodable:
+                    // fall back to the addon's own local file. The fallback is
+                    // retry-worthy only when the remote transport failed.
                     project_icons::load_declared_local_icon(&cfg, &local_dirs)
+                        .map(|img| (img, remote_transient_failure))
                 })
                 .await
                 .map_err(|_| "icon reader failed".to_string())
@@ -1800,11 +1816,16 @@ impl Worker {
                 Err("superseded".to_string())
             };
             drop(permit);
+            let (image, local_fallback) = match image {
+                Ok((img, fb)) => (Ok(img), fb),
+                Err(e) => (Err(e), false),
+            };
             let _ = ev.send(Ev::ProjectIcon {
                 ident,
                 gen,
                 rev,
                 image,
+                local_fallback,
             });
         });
     }

@@ -98,19 +98,19 @@ impl IconStore {
     }
 
     /// Request absent art or a changed revision, respecting the cooldown.
+    /// A cooldown (a failure, or a local fallback awaiting a remote retry)
+    /// suppresses the request until it expires, whatever the texture state;
+    /// a final texture with no pending retry is done.
     pub fn wants_request(&self, ident: &IconIdent, rev: &str, now: Instant) -> bool {
         let key = ident.cache_key();
         match self.entries.get(&key) {
-            Some(e) => {
-                if e.texture.is_some() && e.rev == rev {
+            Some(e) if e.rev == rev => {
+                if e.retry_at.is_some_and(|t| now < t) {
                     return false;
                 }
-                if e.texture.is_none() && e.rev == rev && e.retry_at.is_some_and(|t| now < t) {
-                    return false;
-                }
-                true
+                !(e.texture.is_some() && e.retry_at.is_none())
             }
-            None => true,
+            _ => true,
         }
     }
 
@@ -153,6 +153,30 @@ impl IconStore {
             self.order.push(key);
         }
         self.evict_to_budget();
+        true
+    }
+
+    /// Accept a LOCAL fallback image shown because the remote fetch failed
+    /// transiently. The art is displayed now, but a cooldown is kept so a
+    /// later retry can upgrade to the real project artwork.
+    pub fn insert_fallback_ready(
+        &mut self,
+        ident: &IconIdent,
+        rev: &str,
+        gen: u64,
+        current_gen: u64,
+        image: ColorImage,
+        ctx: &egui::Context,
+    ) -> bool {
+        if !self.insert_ready(ident, rev, gen, current_gen, image, ctx) {
+            return false;
+        }
+        // ARC-127 v3: keep a cooldown on the fallback entry so a later
+        // retry can fetch the real remote art (a no-op if the entry was
+        // already evicted over budget).
+        if let Some(e) = self.entries.get_mut(&ident.cache_key()) {
+            e.retry_at = Some(Instant::now() + FAILURE_COOLDOWN);
+        }
         true
     }
 
@@ -596,6 +620,40 @@ mod tests {
         assert!(!store.wants_request(&id, "u1", now));
         assert!(store.wants_request(&id, "u2", now));
         assert!(store.wants_request(&id, "u1", Instant::now() + FAILURE_COOLDOWN));
+    }
+
+    /// ARC-127 v3: a local fallback shown after a transient remote failure
+    /// is displayed now but keeps a cooldown, so a later retry can upgrade
+    /// to the real project artwork; a final remote image is not re-requested.
+    #[test]
+    fn af3_local_fallback_allows_a_later_remote_retry() {
+        let ctx = egui::Context::default();
+        let mut store = IconStore::default();
+        let id = IconIdent {
+            provider: "curse".into(),
+            external_id: "5".into(),
+        };
+        let img = decode_bounded(&tiny_png(8, 8)).unwrap();
+        assert!(store.insert_fallback_ready(&id, "u1", 1, 1, img, &ctx));
+        assert!(
+            store.texture_for(&id, "u1").is_some(),
+            "the local fallback art is shown"
+        );
+        assert!(
+            !store.wants_request(&id, "u1", Instant::now()),
+            "the cooldown suppresses an immediate retry"
+        );
+        assert!(
+            store.wants_request(&id, "u1", Instant::now() + FAILURE_COOLDOWN),
+            "a later retry is allowed"
+        );
+        // a final remote image needs no retry
+        let img2 = decode_bounded(&tiny_png(8, 8)).unwrap();
+        assert!(store.insert_ready(&id, "u2", 1, 1, img2, &ctx));
+        assert!(
+            !store.wants_request(&id, "u2", Instant::now() + FAILURE_COOLDOWN * 2),
+            "final art is not re-requested"
+        );
     }
 
     #[test]

@@ -2321,6 +2321,7 @@ impl AppGui {
                 gen,
                 rev,
                 image,
+                local_fallback,
             } => {
                 // AF124 (Project-Icons): accepted only for the CURRENT policy
                 // generation; a superseded completion never touches the
@@ -2333,10 +2334,17 @@ impl AppGui {
                 self.icon_store.in_flight.remove(&key);
                 match image {
                     Ok(img) => {
-                        if self
-                            .icon_store
-                            .insert_ready(&ident, &rev, gen, current, img, ctx)
-                        {
+                        // ARC-127 v3: a local fallback after a transient
+                        // remote failure is shown now but keeps a cooldown, so
+                        // a later retry can upgrade to the real project art.
+                        let inserted = if local_fallback {
+                            self.icon_store
+                                .insert_fallback_ready(&ident, &rev, gen, current, img, ctx)
+                        } else {
+                            self.icon_store
+                                .insert_ready(&ident, &rev, gen, current, img, ctx)
+                        };
+                        if inserted {
                             ctx.request_repaint();
                         }
                     }
@@ -7935,6 +7943,7 @@ mod project_icon_policy {
                 gen,
                 rev: revision_of(None, &local_dirs),
                 image: Err("no file".into()),
+                local_fallback: false,
             },
             &ctx,
         );
@@ -7959,6 +7968,7 @@ mod project_icon_policy {
                 gen,
                 rev: revision_of(Some(&link), &local_dirs),
                 image: decode_bounded(bytes),
+                local_fallback: false,
             },
             &ctx,
         );
@@ -8001,6 +8011,7 @@ mod project_icon_policy {
                     rev,
                     gen,
                     image: Err("stale".into()),
+                    local_fallback: false,
                 },
                 &ctx,
             );
