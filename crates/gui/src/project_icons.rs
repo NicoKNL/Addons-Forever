@@ -569,6 +569,68 @@ mod tests {
         let _ = resolve_local_icon(&dir, "a文字文字文字文字文字文字文字/icon.png");
     }
 
+    /// ARC-127 v3: the kit's offline icon fixtures (Engineering/Offline-test)
+    /// reproduced in a temp dir. BlueKey (a declared full path) and GreenArrow
+    /// (a suffixless reference) resolve to their own PNG; NoPicture (no
+    /// declaration), NumericIcon (a game file ID the raster decoder refuses)
+    /// and WrongOwner (a cross-folder reference with a decoy logo inside) all
+    /// fall back to initials - neither picture is acceptable for WrongOwner.
+    #[test]
+    fn af3_offline_fixture_outcomes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Interface/AddOns");
+        let mk = |name: &str, icon: Option<&str>, with_logo: bool| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut toc = format!("## Interface: 16001\n## Title: {name}\n## Version: 1.0\n");
+            if let Some(i) = icon {
+                toc.push_str(&format!("## IconTexture: {i}\n"));
+            }
+            std::fs::write(dir.join(format!("{name}.toc")), toc).unwrap();
+            if with_logo {
+                std::fs::write(dir.join("logo.png"), tiny_png(8, 8)).unwrap();
+            }
+        };
+        mk(
+            "BlueKey",
+            Some("Interface\\AddOns\\BlueKey\\logo.png"),
+            true,
+        );
+        mk(
+            "GreenArrow",
+            Some("Interface\\AddOns\\GreenArrow\\logo"),
+            true,
+        );
+        mk("NoPicture", None, false);
+        mk("NumericIcon", Some("132301"), false);
+        mk(
+            "WrongOwner",
+            Some("Interface\\AddOns\\BlueKey\\logo.png"),
+            true,
+        );
+        let mut cfg = addons_forever_core::config::AppConfig::default();
+        cfg.app.addons_dir = Some(root.to_string_lossy().into_owned());
+        cfg.network.offline = true;
+        let load = |name: &str| load_declared_local_icon(&cfg, &[PathBuf::from(name)]);
+        assert!(
+            load("BlueKey").is_ok(),
+            "a declared full path shows its own art"
+        );
+        assert!(
+            load("GreenArrow").is_ok(),
+            "a suffixless reference finds the PNG"
+        );
+        assert!(load("NoPicture").is_err(), "no declaration yields initials");
+        assert!(
+            load("NumericIcon").is_err(),
+            "a game file ID is not decodable"
+        );
+        assert!(
+            load("WrongOwner").is_err(),
+            "a cross-folder reference is rejected (neither picture)"
+        );
+    }
+
     #[test]
     fn af3_cache_replaces_charges_and_bounds_failures() {
         let ctx = egui::Context::default();
