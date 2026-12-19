@@ -508,6 +508,17 @@ pub fn apply_scan_report(store: &mut StateStore, report: &ScanReport, cfg: &AppC
         // size the last scan measured).
         let size_bytes = next_size_opt(&report.folder_sizes, &folders)
             .unwrap_or_else(|| old.map(|o| o.size_bytes).unwrap_or(0));
+        // Metadata and the pin are allowed to disagree. Never carry another
+        // project's artwork across the binding boundary.
+        let icon_url = if m.meta.provider == provider && m.meta.external_id == external_id {
+            m.meta.icon_url.clone()
+        } else {
+            None
+        };
+        let icon_url = icon_url.or_else(|| {
+            old.filter(|row| row.provider == provider && row.external_id == external_id)
+                .and_then(|row| row.icon_url.clone())
+        });
         next.insert(
             key.clone(),
             AddonState {
@@ -525,11 +536,7 @@ pub fn apply_scan_report(store: &mut StateStore, report: &ScanReport, cfg: &AppC
                     .repo_url
                     .clone()
                     .or_else(|| old.and_then(|o| o.repo_url.clone())),
-                icon_url: m
-                    .meta
-                    .icon_url
-                    .clone()
-                    .or_else(|| old.and_then(|o| o.icon_url.clone())),
+                icon_url,
                 folders,
                 fingerprints: old.map(|o| o.fingerprints.clone()).unwrap_or_default(),
                 installed_version: m

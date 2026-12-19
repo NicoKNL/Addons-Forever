@@ -30,8 +30,7 @@ is refused before it leaves the process:
 
 Addons can show their own thumbnail artwork. Installed addons can display the
 image their own files declare, with no network activity, whether or not this
-setting is on. To also show provider thumbnails in search results there is a
-separate, narrow path: `[network] load_project_icons` (a Settings checkbox,
+setting is on. Provider thumbnails in My Addons and Discover share one opt-in, `[network] load_project_icons` (a Settings checkbox,
 **off by default**). When you turn it on (and are not in Offline mode) the app
 fetches one small image per project you can see, only from a distinct
 image-only allowlist, separate from the provider API hosts above:

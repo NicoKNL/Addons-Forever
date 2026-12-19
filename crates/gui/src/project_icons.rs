@@ -18,7 +18,7 @@ pub const MAX_SIDE_PX: u32 = 128;
 /// 256 * 128 * 128 * 4 = 16 MiB of raw RGBA before overhead.
 pub const MAX_CACHE_BYTES: usize = MAX_TEXTURES * 128 * 128 * 4;
 pub const FAILURE_COOLDOWN: Duration = Duration::from_secs(300);
-pub const MAX_LOCAL_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_LOCAL_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The stable project identity behind an artwork slot: provider key exactly
 /// as `ProviderKind::as_str` emits it ("hub", "mmoui", ...) + external id.
@@ -34,20 +34,25 @@ impl IconIdent {
     }
 }
 
+/// Scan hints can omit the logo. A later check deposits full metadata in
+/// cached_remote. Only accept that record for the exact installed binding.
+pub fn installed_art(row: &addons_forever_core::store::AddonState) -> Option<&str> {
+    let valid =
+        |url: &&str| addons_forever_core::icons::provider_image_allowed(row.provider.as_str(), url);
+    row.cached_remote
+        .as_ref()
+        .filter(|m| m.provider == row.provider && m.external_id == row.external_id)
+        .and_then(|m| m.icon_url.as_deref())
+        .filter(valid)
+        .or_else(|| row.icon_url.as_deref().filter(valid))
+}
+
 /// THE single revision formula - the worker stamps completions with exactly
 /// what the request site computed.
 pub fn revision_of(url: Option<&str>, local_dirs: &[PathBuf]) -> String {
-    match url {
-        Some(u) => u.to_string(),
-        None => format!(
-            "local:{}",
-            local_dirs
-                .iter()
-                .map(|d| d.display().to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-    }
+    // A changed folder set can change the local fallback even with the same
+    // remote URL. Keep the revision internal and never log it.
+    format!("{url:?}|{local_dirs:?}")
 }
 
 /// One cached texture plus its bookkeeping.
@@ -66,8 +71,7 @@ pub struct IconStore {
     entries: std::collections::HashMap<String, Entry>,
     order: Vec<String>,
     bytes: usize,
-    /// queued (not yet dispatched) unique jobs
-    pub queued: std::collections::HashSet<String>,
+    /// One outstanding revision per identity, from dispatch through completion.
     pub in_flight: std::collections::HashMap<String, String>,
 }
 
@@ -82,16 +86,18 @@ impl IconStore {
         self.order.clear();
         self.bytes = 0;
         self.in_flight.clear();
-        self.queued.clear();
     }
 
-    pub fn texture_for(&self, ident: &IconIdent) -> Option<TextureHandle> {
-        let e = self.entries.get(&ident.cache_key())?;
-        e.texture.clone()
+    pub fn texture_for(&mut self, ident: &IconIdent, rev: &str) -> Option<TextureHandle> {
+        let entry = self.entries.get_mut(&ident.cache_key())?;
+        if entry.rev != rev {
+            return None;
+        }
+        entry.last_use = Instant::now();
+        entry.texture.clone()
     }
 
-    /// True when a network/local read job should NOT start for this identity
-    /// right now (fresh success, or a failure inside the cooldown).
+    /// Request absent art or a changed revision, respecting the cooldown.
     pub fn wants_request(&self, ident: &IconIdent, rev: &str, now: Instant) -> bool {
         let key = ident.cache_key();
         match self.entries.get(&key) {
@@ -129,6 +135,9 @@ impl IconStore {
             image,
             TextureOptions::LINEAR,
         );
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
         self.bytes = self.bytes.saturating_add(bytes);
         self.entries.insert(
             key.clone(),
@@ -152,28 +161,23 @@ impl IconStore {
             return;
         }
         let key = ident.cache_key();
-        match self.entries.get_mut(&key) {
-            Some(e) if e.rev != rev => {
-                e.rev = rev.to_string();
-                e.retry_at = None;
-            }
-            Some(e) => {
-                e.retry_at = Some(Instant::now() + FAILURE_COOLDOWN);
-            }
-            None => {
-                self.entries.insert(
-                    key.clone(),
-                    Entry {
-                        texture: None,
-                        rev: rev.to_string(),
-                        retry_at: Some(Instant::now() + FAILURE_COOLDOWN),
-                        last_use: Instant::now(),
-                        bytes: 0,
-                    },
-                );
-                self.order.push(key);
-            }
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
         }
+        self.entries.insert(
+            key.clone(),
+            Entry {
+                texture: None,
+                rev: rev.to_string(),
+                retry_at: Some(Instant::now() + FAILURE_COOLDOWN),
+                last_use: Instant::now(),
+                bytes: 0,
+            },
+        );
+        if !self.order.contains(&key) {
+            self.order.push(key);
+        }
+        self.evict_to_budget();
     }
 
     /// Drop bookkeeping for in-flight work from an older generation (the
@@ -181,7 +185,6 @@ impl IconStore {
     /// by the gen guard).
     pub fn invalidate_older(&mut self) {
         self.in_flight.clear();
-        self.queued.clear();
     }
 
     fn evict_to_budget(&mut self) {
@@ -303,6 +306,25 @@ pub fn resolve_local_icon(folder: &Path, raw_ref: &str) -> Option<(PathBuf, bool
     else {
         return None;
     };
+    let normalized = raw_ref.trim().replace('\\', "/");
+    let prefix = "Interface/AddOns/";
+    if normalized
+        .get(..prefix.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+    {
+        let (owner, _) = normalized.get(prefix.len()..)?.split_once('/')?;
+        if !owner.eq_ignore_ascii_case(folder.file_name()?.to_str()?) {
+            return None;
+        }
+    }
+    if let Some(ext) = Path::new(&rel).extension() {
+        if !addons_forever_core::icons::SUPPORTED_LOCAL_EXTS
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(*e))
+        {
+            return None;
+        }
+    }
     let canon_folder = folder.canonicalize().ok()?;
     // candidate list: the literal path, and (suffixless) the supported
     // extensions tried deterministically
@@ -342,7 +364,7 @@ pub fn resolve_local_icon(folder: &Path, raw_ref: &str) -> Option<(PathBuf, bool
 pub fn initials(title: &str) -> String {
     let mut out = String::new();
     for word in title.split_whitespace() {
-        let c = word.chars().next();
+        let c = word.chars().find(|c| c.is_alphanumeric());
         if let Some(up) = c
             .filter(|c| !c.is_whitespace())
             .and_then(|c| c.to_uppercase().next())
@@ -360,47 +382,66 @@ pub fn initials(title: &str) -> String {
     }
 }
 
-/// Worker-side local read: the first owned folder whose TOC declares a
-/// resolvable `IconTexture` wins. Bounded file reads; only folder names ever
-/// reach the returned error strings, never the icon path.
-pub fn load_declared_local_icon(dirs: &[PathBuf]) -> Result<ColorImage, String> {
-    for dir in dirs {
-        let Ok(read) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        let mut tocs: Vec<PathBuf> = read
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension()
-                    .map(|e| e.eq_ignore_ascii_case("toc"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        tocs.sort();
-        for toc in tocs {
-            let Ok(bytes) = std::fs::read(&toc) else {
-                continue;
-            };
-            let text = String::from_utf8_lossy(&bytes);
-            let parsed = addons_forever_core::toc::parse(&text);
-            let Some(raw) = parsed.icon_texture.as_deref() else {
-                continue;
-            };
-            let Some((path, tga)) = resolve_local_icon(dir, raw) else {
-                continue;
-            };
-            let Ok(data) = std::fs::read(&path) else {
-                continue;
-            };
-            return if tga {
-                decode_tga_bounded(&data)
-            } else {
-                decode_bounded(&data)
-            };
+fn read_limited(file: &Path, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+fn owned_image(
+    root: &Path,
+    name: &str,
+    flavor: addons_forever_core::flavor::Flavor,
+) -> Option<ColorImage> {
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
+        return None;
+    }
+    let dir = root.join(name).canonicalize().ok()?;
+    if dir.parent()? != root || !dir.file_name()?.to_str()?.eq_ignore_ascii_case(name) {
+        return None;
+    }
+    let toc = addons_forever_core::toc::find_toc(&dir, name, flavor)?
+        .canonicalize()
+        .ok()?;
+    if toc.parent()? != dir.as_path() || !toc.extension()?.eq_ignore_ascii_case("toc") {
+        return None;
+    }
+    let bytes = read_limited(&toc, 1024 * 1024)?;
+    let parsed = addons_forever_core::toc::parse(&addons_forever_core::toc::decode_text(&bytes));
+    let (path, tga) = resolve_local_icon(&dir, parsed.icon_texture.as_deref()?)?;
+    let data = read_limited(&path, MAX_LOCAL_BYTES)?;
+    if tga {
+        decode_tga_bounded(&data).ok()
+    } else {
+        decode_bounded(&data).ok()
+    }
+}
+
+/// Resolve the same effective root as a scan, including auto-detection.
+/// Only the worker should call this function. Do not return paths to the UI.
+pub fn load_declared_local_icon(
+    cfg: &addons_forever_core::config::AppConfig,
+    dirs: &[PathBuf],
+) -> Result<ColorImage, String> {
+    if !dirs.is_empty() {
+        if let Some(root) = cfg.addons_dir().and_then(|root| root.canonicalize().ok()) {
+            for name in dirs.iter().filter_map(|path| path.to_str()) {
+                if let Some(img) = owned_image(&root, name, cfg.app.flavor) {
+                    return Ok(img);
+                }
+            }
         }
     }
-    Err("no declared local icon resolves".to_string())
+    Err("no supported declared icon".into())
 }
 
 #[cfg(test)]
@@ -447,6 +488,8 @@ mod tests {
 
     #[test]
     fn initials_are_unicode_safe_and_short() {
+        assert_eq!(initials("Angleur - Fishing"), "AF");
+        assert_eq!(initials("CCat - CopyChat"), "CC");
         assert_eq!(initials("Bag Notes"), "BN");
         assert_eq!(initials("Details"), "D");
         assert_eq!(initials("  "), "?");
@@ -454,6 +497,77 @@ mod tests {
         assert_eq!(initials("AddOns R Cool"), "AR");
         // multi-byte scripts keep their first characters
         assert_eq!(initials("厄尔 UI"), "厄U");
+    }
+
+    #[test]
+    fn af3_restart_hint_gets_its_own_checked_art_only() {
+        use addons_forever_core::types::RemoteMeta;
+        let mut row = crate::snapshot::snap_addon("curse:2382", "Sample", "Sample", "1.0", None, 0);
+        assert_eq!(installed_art(&row), None);
+        let logo = "https://media.forgecdn.net/avatars/12/34/logo.png";
+        row.cached_remote = Some(RemoteMeta {
+            provider: row.provider,
+            external_id: row.external_id.clone(),
+            name: row.name.clone(),
+            icon_url: Some(logo.to_string()),
+            author: None,
+            description: None,
+            site_url: None,
+            repo_url: None,
+            downloads: None,
+            updated_at: None,
+            files: vec![],
+        });
+        assert_eq!(installed_art(&row), Some(logo));
+        row.external_id = "another".into();
+        assert_eq!(installed_art(&row), None);
+    }
+
+    #[test]
+    fn af3_offline_uses_declared_local_art_from_effective_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("Sample");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("Sample.toc"),
+            "## Title: Sample\n## IconTexture: Interface\\AddOns\\Sample\\logo\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("logo.png"), tiny_png(23, 19)).unwrap();
+        let mut cfg = addons_forever_core::config::AppConfig::default();
+        cfg.app.addons_dir = Some(temp.path().to_string_lossy().into_owned());
+        cfg.network.offline = true;
+        let img = load_declared_local_icon(&cfg, &["Sample".into()]).unwrap();
+        assert_eq!(img.size, [23, 19]);
+        assert!(load_declared_local_icon(&cfg, &["../Sample".into()]).is_err());
+        assert!(load_declared_local_icon(&cfg, std::slice::from_ref(&dir)).is_err());
+        assert!(resolve_local_icon(&dir, "Interface/AddOns/Other/logo").is_none());
+        let _ = resolve_local_icon(&dir, "a文字文字文字文字文字文字文字/icon.png");
+    }
+
+    #[test]
+    fn af3_cache_replaces_charges_and_bounds_failures() {
+        let ctx = egui::Context::default();
+        let mut store = IconStore::default();
+        let mut id = IconIdent {
+            provider: "curse".into(),
+            external_id: "1".into(),
+        };
+        for rev in ["a", "b"] {
+            let img = decode_bounded(&tiny_png(12, 12)).unwrap();
+            assert!(store.insert_ready(&id, rev, 1, 1, img, &ctx));
+        }
+        assert_eq!(store.bytes, 12 * 12 * 4);
+        assert!(store.texture_for(&id, "a").is_none());
+        assert!(store.texture_for(&id, "b").is_some());
+        store.note_failure(&id, "c", 1, 1);
+        assert!(store.texture_for(&id, "c").is_none());
+        assert_eq!(store.bytes, 0);
+        for i in 0..MAX_TEXTURES + 10 {
+            id.external_id = i.to_string();
+            store.note_failure(&id, "d", 1, 1);
+        }
+        assert!(store.entries.len() <= MAX_TEXTURES);
     }
 
     #[test]
@@ -471,12 +585,17 @@ mod tests {
 
     #[test]
     fn failure_cooldown_suppresses_refetch_until_expiry() {
-        let store = IconStore::default();
+        let mut store = IconStore::default();
         let id = IconIdent {
             provider: "curse".into(),
             external_id: "9".into(),
         };
-        assert!(store.wants_request(&id, "u1", Instant::now()));
+        let now = Instant::now();
+        assert!(store.wants_request(&id, "u1", now));
+        store.note_failure(&id, "u1", 1, 1);
+        assert!(!store.wants_request(&id, "u1", now));
+        assert!(store.wants_request(&id, "u2", now));
+        assert!(store.wants_request(&id, "u1", Instant::now() + FAILURE_COOLDOWN));
     }
 
     #[test]
@@ -494,7 +613,9 @@ mod tests {
         assert!(p.starts_with(&dir));
         // suffixless candidate tried deterministically
         std::fs::write(dir.join("icon"), tiny_png(8, 8)).unwrap();
-        assert!(resolve_local_icon(&dir, "Interface/AddOns/x/icon").is_some());
+        assert!(resolve_local_icon(&dir, "Interface/AddOns/x/icon").is_none());
+        let name = dir.file_name().unwrap().to_string_lossy();
+        assert!(resolve_local_icon(&dir, &format!("Interface/AddOns/{name}/icon")).is_some());
         // a non-existent file is unresolved
         assert!(resolve_local_icon(&dir, "missing.png").is_none());
         let _ = std::fs::remove_dir_all(&dir);

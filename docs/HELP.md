@@ -83,13 +83,15 @@ program. There is no telemetry - network traffic goes only to the addon
 sites you use, and the Log tab shows what happened. The Privacy notes
 ship next to the program (PRIVACY.md).
 
-Installed addons can show their own artwork (the `IconTexture` their files
-declare) without any network activity. Showing provider thumbnails for
-search results is a separate opt-in: the `Load project icons online`
-checkbox in the Providers group (off by default). It fetches one small
-image per visible project, from a narrow image-only allowlist, with no keys
-or tokens attached and nothing written to disk. Offline mode overrides it:
-no request is ever made while Offline is on.
+Installed addons can use artwork declared in their own files. If you see
+initials, the app has no usable image for that row yet. For provider images
+in My Addons and Discover, open Settings, turn on **Load project icons
+online** under Providers & network, and save. Check for updates to refresh
+addon details. Some projects have no supported image.
+
+Online images are off by default. Offline mode blocks them. The app
+requests images for visible projects from supported providers without
+sending API keys or tokens. Images stay in memory.
 
 ## Project page
 

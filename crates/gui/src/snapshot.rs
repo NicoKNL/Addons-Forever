@@ -774,15 +774,41 @@ fn af124_snapshots() {
     snap("05-scale150", Tab::Log, [1440.0, 1040.0], 1.5, true);
     snap("08-scale150", Tab::Addons, [820.0, 540.0], 1.5, true);
     snap_remove("07-remove", [1440.0, 1040.0], 1.0, true);
-    // AF124 (Acceptance 1/2): the scrolled Help pair (book fixed, one leaf
-    // moves) and a REAL project-image fixture row beside a missing-image row.
-    snap_help_scrolled("06b-help-end", [1440.0, 1040.0], 1.0, true);
+    // Separate fresh runs. Each run scrolls over exactly ONE leaf.
+    snap_help_scrolled("06b-help-end", [1440.0, 1040.0], 1.0, true, 0.28);
+    snap_help_scrolled("06c-help-end-right", [1440.0, 1040.0], 1.0, true, 0.72);
     snap_icon_fixture("01-art-fixture", [1440.0, 1040.0], 1.0, true);
     // the remaining named states from the Acceptance capture list
     snap_missing_image("01b-missing-image", [1440.0, 1040.0], 1.0, true);
     snap_long_row("01c-long-row", [1440.0, 1040.0], 1.0, true);
     snap_overflow_open("01d-overflow-open", [1440.0, 1040.0], 1.0, true);
     snap_active_job("01e-active-job", [1440.0, 1040.0], 1.0, true);
+    for (name, tab) in [("01f-45-rows", Tab::Addons), ("05b-long-log", Tab::Log)] {
+        let mut app = fixture_app(tab);
+        app.tab = tab;
+        if tab == Tab::Addons {
+            app.addons = (1..=45)
+                .map(|id| {
+                    snap_addon(
+                        &format!("curse:{id}"),
+                        &format!("Test addon {id:02}"),
+                        &format!("Example{id}"),
+                        "1.0",
+                        None,
+                        1024,
+                    )
+                })
+                .collect();
+            app.updates.clear();
+            app.updates_set.clear();
+        } else {
+            app.logs
+                .extend((1..=160).map(|n| format!("[13:24:54] Test log line {n}")));
+        }
+        let size = [1440.0, 1040.0];
+        let (w, h, buf) = render_inner(&mut app, size, 1.0, true, false, None);
+        emit(name, size, 1.0, w, h, &buf);
+    }
     snap_settings_scrolled("04b-settings-end", [1440.0, 1040.0], 1.0, true);
 }
 
@@ -798,27 +824,17 @@ fn snap_settings_scrolled(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
     emit(name, size, ppp, w, h, &buf);
 }
 
-/// AF124: wheel-scroll BOTH help leaves hard after they exist, then capture.
-/// The book must stay pixel-fixed; only the leaves' text and thumbs move
-/// (`check.py --pair top end` proves the invariant externally).
-fn snap_help_scrolled(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
+/// Keep the same book, content and viewport for the left and right probes.
+fn snap_help_scrolled(name: &str, size: [f32; 2], ppp: f32, dark: bool, side: f32) {
     std::fs::create_dir_all(out_dir()).ok();
     let mut app = fixture_app(Tab::Help);
     app.tab = Tab::Help;
-    // the two leaf centers at the reference layout (book aspect-fit in the
-    // central panel); wheels in POINTS down, left leaf first then right
-    let wheels = vec![
-        (egui::pos2(size[0] * 0.28, size[1] * 0.55), -700.0),
-        (egui::pos2(size[0] * 0.72, size[1] * 0.55), -700.0),
-    ];
+    let wheels = vec![(egui::pos2(size[0] * side, size[1] * 0.55), -9_000.0)];
     let (w, h, buf) = render_inner(&mut app, size, ppp, dark, false, Some(wheels));
     emit(name, size, ppp, w, h, &buf);
 }
 
-/// AF124: one identity holds a REAL decoded project image (uploaded on the
-/// capture context, exactly like a live `Ev::ProjectIcon` completion), the
-/// next rows stay unresolved (initials) - the real-image-fixture /
-/// missing-image pair from the Acceptance list.
+/// Paint-only fixture. The store is seeded, so this cannot test provider I/O.
 fn snap_icon_fixture(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
     std::fs::create_dir_all(out_dir()).ok();
     let mut app = fixture_app(Tab::Addons);
@@ -845,8 +861,14 @@ fn snap_icon_fixture(name: &str, size: [f32; 2], ppp: f32, dark: bool) {
                 provider,
                 external_id,
             };
+            let dirs: Vec<_> = app.addons[0]
+                .folders
+                .iter()
+                .map(|name| std::path::PathBuf::from(name.as_str()))
+                .collect();
+            let rev = crate::project_icons::revision_of(None, &dirs);
             app.icon_store
-                .insert_ready(&ident, "fixture", gen, gen, img, ctx);
+                .insert_ready(&ident, &rev, gen, gen, img, ctx);
         }
     };
     let (w, h, buf) = render_inner_ex(&mut app, size, ppp, dark, false, None, Some(&mut pre));

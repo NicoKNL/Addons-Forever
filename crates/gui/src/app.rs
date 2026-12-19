@@ -1290,6 +1290,11 @@ pub struct AppGui {
     pub source_editor: Option<SourceEditor>,
     pub settings_form: Option<Box<AppConfig>>,
     pub settings_msg: Option<String>,
+    /// ARC-127 v3: monotonic save identity and the one in-flight settings
+    /// save (id + the exact draft submitted). The draft stays dirty until
+    /// the worker's `Ev::ConfigSaved` acknowledges this id.
+    pub save_seq: u64,
+    pub pending_config_save: Option<(u64, AppConfig)>,
     pub self_update_info: Option<String>,
     /// Latest app version known to be available (drives title + Settings badge).
     pub self_update_available: Option<String>,
@@ -1463,6 +1468,8 @@ impl AppGui {
             source_editor: None,
             settings_form: None,
             settings_msg: None,
+            save_seq: 0,
+            pending_config_save: None,
             self_update_info: None,
             self_update_available: None,
             update_ready: SelfUpdateBanner::default(),
@@ -1598,6 +1605,8 @@ impl AppGui {
             source_editor: None,
             settings_form: None,
             settings_msg: None,
+            save_seq: 0,
+            pending_config_save: None,
             self_update_info: None,
             self_update_available: None,
             update_ready: SelfUpdateBanner::default(),
@@ -1669,6 +1678,14 @@ impl AppGui {
             // sees: the buttons went silent.
             tracing::warn!("command channel closed (worker gone)");
         }
+    }
+
+    /// ARC-127 v3: allocate the identity for one settings save. The id rides
+    /// the command and comes back in `Ev::ConfigSaved`, so the UI applies the
+    /// draft only for the matching acknowledged write.
+    pub fn next_save_id(&mut self) -> u64 {
+        self.save_seq += 1;
+        self.save_seq
     }
 
     pub fn toast(&self, msg: impl Into<String>) {
@@ -2208,6 +2225,49 @@ impl AppGui {
                 }
                 self.push_log(format!("FAILED {key}: {msg}"));
             }
+            Ev::ConfigSaved { id, result } => {
+                // ARC-127 v3: a settings save is applied only when the
+                // worker acknowledges THIS save identity. A stale ack (an
+                // older id than the pending one) never clears newer work.
+                let matches = self
+                    .pending_config_save
+                    .as_ref()
+                    .is_some_and(|(pid, _)| *pid == id);
+                if matches {
+                    let (_, sent) = self.pending_config_save.take().unwrap();
+                    match result {
+                        Ok(()) => {
+                            // The write is confirmed: adopt the saved draft
+                            // as the new active policy. Edits made while the
+                            // save was in flight (the draft no longer equals
+                            // the submitted one) stay dirty against it.
+                            self.cfg = std::sync::Arc::new(sent.clone());
+                            let newer_edits =
+                                self.settings_form.as_deref().is_some_and(|f| *f != sent);
+                            self.settings_msg = Some(if newer_edits {
+                                "Saved to addons-forever.ini. Newer edits are not saved yet."
+                                    .to_string()
+                            } else {
+                                "Saved to addons-forever.ini.".to_string()
+                            });
+                        }
+                        Err(msg) => {
+                            // The write failed: show the error, keep the
+                            // previous active policy (app.cfg untouched) and
+                            // keep the draft so the save can be retried.
+                            self.settings_msg = Some(format!("Save failed: {msg}"));
+                            self.toast = Some((msg, std::time::Instant::now(), ToastTone::Error));
+                        }
+                    }
+                } else if let Err(msg) = result {
+                    // Not the settings form's save (e.g. the drop-folder
+                    // flow): a success needs no UI action (the worker's own
+                    // rescan events follow); a failure is still reported.
+                    self.toast = Some((msg.clone(), std::time::Instant::now(), ToastTone::Error));
+                    self.push_log(format!("FAILED config save: {msg}"));
+                    self.scanning = false;
+                }
+            }
             Ev::SearchDone {
                 provider,
                 query,
@@ -2267,7 +2327,9 @@ impl AppGui {
                 // store, and an icon failure resets no operation state.
                 let current = self.icon_gen();
                 let key = ident.cache_key();
-                self.icon_store.queued.remove(&key);
+                if gen != current || self.icon_store.in_flight.get(&key) != Some(&rev) {
+                    return;
+                }
                 self.icon_store.in_flight.remove(&key);
                 match image {
                     Ok(img) => {
@@ -2683,10 +2745,8 @@ impl AppGui {
                 let flavor_txt = self.cfg.app.flavor.label().to_string();
                 let skin = self.skin_on;
                 if skin {
-                    // ARC-124: the mockup's edition selector - the steel
-                    // selector face, the painted globe and a separately drawn
-                    // brass arrow, behind the SAME ComboBox (same id, same
-                    // popup, same keyboard semantics; only the chrome moves).
+                    // The native combo owns label layout. A separately positioned
+                    // globe collided with the selected label on Windows.
                     let font = egui::TextStyle::Button.resolve(ui.style());
                     let text_w = ui
                         .fonts_mut(|f| {
@@ -2698,38 +2758,21 @@ impl AppGui {
                         })
                         .size()
                         .x;
-                    let globe = tabs::row_height_at(18.0, self.cfg.ui.scale);
                     let pad = ui.spacing().button_padding.x;
                     let arrow_w = ui.spacing().icon_width + 6.0;
                     // the guide's 238-point selector at 1440 (never below the
-                    // label + icon + arrow the widget itself needs); in the
+                    // label + arrow the widget itself needs); in the
                     // compact band the well clamps to the remaining space,
                     // never over the tab strip
-                    let need = 2.0 * pad + globe + 16.0 + text_w + 12.0 + arrow_w + 6.0;
+                    let need = 2.0 * pad + text_w + 12.0 + arrow_w + 6.0;
                     let want = need.max(crate::skin::geom::SELECTOR_W);
                     let area = ui.available_rect_before_wrap();
                     let w = want.min(area.width().max(want * 0.5));
-                    let roomy = w >= need; // the globe lane only when it fits
                     let mut rect = area;
                     rect.min.x = (rect.max.x - w).max(rect.min.x);
                     rect.max.x = rect.min.x + w;
                     rect.max.y = rect.min.y + ch;
                     crate::skin::ctl::paint_face(ui, crate::skin::ctl::Part::Steel, rect, false);
-                    let tex = crate::skin::textures(ui.ctx());
-                    // the ComboBox centers the selected label; the painted
-                    // globe sits just LEFT of that centered text (never under
-                    // the glyphs) on a small brass slot frame - and only
-                    // when the clamped well has room for the lane
-                    if roomy {
-                        let gs = egui::Rect::from_center_size(
-                            egui::pos2(
-                                rect.center().x - text_w / 2.0 - 14.0 - globe / 2.0,
-                                rect.center().y,
-                            ),
-                            egui::vec2(globe, globe),
-                        );
-                        tex.paint_icon(ui.painter(), gs, "globe", egui::Color32::WHITE);
-                    }
                     // the selector's own dropdown arrow (the guide: arrows are
                     // drawn separately), brass on the steel field
                     let ax = rect.max.x - ui.spacing().button_padding.x - arrow_w * 0.5;
@@ -2802,7 +2845,12 @@ impl AppGui {
     /// a different identity).
     pub fn icon_gen(&mut self) -> u64 {
         let key = (
-            self.cfg.app.flavor.label().to_string(),
+            format!(
+                "{}|{}|{:?}",
+                self.cfg.app.flavor.label(),
+                self.cfg.app.auto_detect,
+                self.cfg.app.addons_dir
+            ),
             self.cfg.network.offline,
             self.cfg.network.load_project_icons,
         );
@@ -2839,30 +2887,27 @@ impl AppGui {
             .filter(|_| net_ok)
             .filter(|u| addons_forever_core::icons::provider_image_allowed(provider, u))
             .map(|u| u.to_string());
-        let dirs: Vec<std::path::PathBuf> = match (&self.cfg.app.addons_dir, url.is_none()) {
-            (Some(root), true) => folders
-                .iter()
-                .map(|f| std::path::Path::new(root.as_str()).join(f))
-                .filter(|p| p.is_dir())
-                .collect(),
-            _ => Vec::new(),
-        };
-        let now = std::time::Instant::now();
-        if let Some(tex) = self.icon_store.texture_for(&ident) {
+        // Send names only. Root discovery and filesystem access happen on the worker.
+        let dirs: Vec<_> = folders
+            .iter()
+            .map(|name| std::path::PathBuf::from(name.as_str()))
+            .collect();
+        let gen = self.icon_gen();
+        let rev = crate::project_icons::revision_of(url.as_deref(), &dirs);
+        if let Some(tex) = self.icon_store.texture_for(&ident, &rev) {
             return Some(tex);
         }
-        let rev = crate::project_icons::revision_of(url.as_deref(), &dirs);
         if dirs.is_empty() && url.is_none() {
-            return None; // nothing to resolve: permanent neutral slot
+            return None;
         }
-        let gen = self.icon_gen();
         let key = ident.cache_key();
-        if self.icon_store.wants_request(&ident, &rev, now)
-            && !self.icon_store.queued.contains(&key)
+        if self
+            .icon_store
+            .wants_request(&ident, &rev, std::time::Instant::now())
             && !self.icon_store.in_flight.contains_key(&key)
-            && self.icon_store.in_flight.len() + self.icon_store.queued.len() < 64
+            && self.icon_store.in_flight.len() < 64
         {
-            self.icon_store.queued.insert(key);
+            self.icon_store.in_flight.insert(key, rev);
             cmds.push(Cmd::LoadProjectIcon {
                 ident,
                 gen,
@@ -2871,6 +2916,27 @@ impl AppGui {
             });
         }
         None
+    }
+
+    /// Explain an unresolved slot without disclosing paths or request URLs.
+    pub fn icon_hint(&self, provider: &str, external_id: &str, url: Option<&str>) -> &'static str {
+        let ident = crate::project_icons::IconIdent {
+            provider: provider.to_owned(),
+            external_id: external_id.to_owned(),
+        };
+        if self.icon_store.in_flight.contains_key(&ident.cache_key()) {
+            return "Looking for addon artwork…";
+        }
+        if self.cfg.network.offline {
+            return "Offline mode is on. Only local artwork is available.";
+        }
+        if !self.cfg.network.load_project_icons {
+            return "Local artwork only. Enable Load project icons online in Settings and save.";
+        }
+        if !url.is_some_and(|u| addons_forever_core::icons::provider_image_allowed(provider, u)) {
+            return "No supported provider image is available for this project.";
+        }
+        "The image is unavailable. The app can retry after a short delay."
     }
 
     /// The flavor (edition) popup's items - one body for both the classic and
@@ -3134,6 +3200,11 @@ impl AppGui {
         // AF-UI2-C3 (AFUI-15 / INT-11): the slot contract for this frame -
         // one persistent banner (priority), the 8 s toast slot, and a
         // BOUNDED job slot at the 820 px floor (the tail used to clip)
+        // Measure once, before the left cluster consumes any width.
+        // Leave the entire jeweled corner clear on both sides.
+        let frame_w = ui.available_width() + 2.0 * self.content_margin;
+        let inset =
+            (124.0 * (frame_w / 1536.0).clamp(0.0, 0.94) + 8.0 - self.content_margin).max(0.0);
         let slots = status_slots(
             ui.available_width(),
             SlotInputs {
@@ -3155,10 +3226,8 @@ impl AppGui {
             if skin {
                 // AF124 (Audit B5): hold the left cluster clear of the
                 // bottom-left corner art too (same measured inset rule).
-                let corner = 56.0 * ((ui.available_width() + 2.0 * self.content_margin) / 1536.0)
-                    .clamp(0.42, 0.94)
-                    + 8.0;
-                ui.add_space(corner - self.content_margin.max(0.0));
+                let corner = inset;
+                ui.add_space(corner);
                 footer_slot_icon(ui, "key", crate::skin::geom::FOOT_ICON, self.cfg.ui.scale, true);
             }
             let count_lbl = footer_counts_text(addons_n, visible_n);
@@ -3457,9 +3526,7 @@ impl AppGui {
                 // cross) reaches into the footer band - the branding
                 // cluster is held clear of it (it is the optional ink of
                 // this row; the facts on the left own the space).
-                let corner = 56.0 * ((ui.available_width() + 2.0 * self.content_margin) / 1536.0)
-                    .clamp(0.42, 0.94)
-                    + 8.0;
+                let corner = inset;
                 // AF124 (pass 6): the cluster needs a fixed POINT-space budget
                 // - the char model (never a live `layout_no_wrap`: the extra
                 // atlas insertion perturbs glyph packing between captures and
@@ -3973,7 +4040,14 @@ impl AppGui {
                         c.app.addons_dir = Some(path.display().to_string());
                         self.scanning = true;
                         self.push_log(format!("dropped folder: scanning {}", path.display()));
-                        self.send(Cmd::SaveConfig(Box::new(c)));
+                        // ARC-127 v3: the save carries an identity; it is not
+                        // the settings form's draft, so no pending save is
+                        // recorded and its ack falls to the generic branch.
+                        let id = self.next_save_id();
+                        self.send(Cmd::SaveConfig {
+                            id,
+                            cfg: Box::new(c),
+                        });
                     }
                     DropIntent::InstallZip(path) => {
                         self.applying.start(1);
@@ -4007,7 +4081,10 @@ impl AppGui {
                         dlg.addon
                     ));
                     ui.separator();
-                    egui::ScrollArea::vertical()
+                    let dark_rail = crate::skin::active(ui.ctx());
+                    let finish_dialog = crate::rail::begin(ui, dark_rail);
+                    let out = egui::ScrollArea::vertical()
+                        .scroll_bar_visibility(crate::rail::visibility(dark_rail))
                         .max_height(crate::design::window::DEPS_LIST_MAX_H)
                         .show(ui, |ui| {
                             for e in entries.iter_mut() {
@@ -4030,6 +4107,7 @@ impl AppGui {
                                 });
                             }
                         });
+                    finish_dialog(ui, &out);
                     ui.separator();
                     ui.horizontal(|ui| {
                         let any = entries.iter().any(|e| e.checked && e.source.is_some());
@@ -4315,7 +4393,10 @@ impl AppGui {
                         } else {
                             ui.label(lead);
                         }
-                        egui::ScrollArea::vertical()
+                        let dark_rail = crate::skin::active(ui.ctx());
+                        let finish_dialog = crate::rail::begin(ui, dark_rail);
+                        let out = egui::ScrollArea::vertical()
+                            .scroll_bar_visibility(crate::rail::visibility(dark_rail))
                             .max_height(crate::design::window::REMOVE_LIST_MAX_H)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
@@ -4334,6 +4415,7 @@ impl AppGui {
                                     }
                                 }
                             });
+                        finish_dialog(ui, &out);
                     }
                     if !skin {
                         ui.separator();
@@ -4573,20 +4655,25 @@ impl AppGui {
         }
         if let Some(cl) = &mut self.changelog {
             let mut open = cl.open;
+            let dark_rail = crate::skin::active(ctx);
             egui::Window::new(format!("Changelog: {}", cl.title))
                 .open(&mut open)
                 .default_size(crate::design::window::CHANGELOG_DEFAULT)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        // AF-PR3B (item 2): the Changelog window IS a
-                        // selectable surface (the owner's model: the Log,
-                        // the Changelog, and inputs; global default off)
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&cl.text).small())
-                                .selectable(true),
-                        );
-                    });
+                    let finish_dialog = crate::rail::begin(ui, dark_rail);
+                    let out = egui::ScrollArea::vertical()
+                        .scroll_bar_visibility(crate::rail::visibility(dark_rail))
+                        .show(ui, |ui| {
+                            // AF-PR3B (item 2): the Changelog window IS a
+                            // selectable surface (the owner's model: the Log,
+                            // the Changelog, and inputs; global default off)
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&cl.text).small())
+                                    .selectable(true),
+                            );
+                        });
+                    finish_dialog(ui, &out);
                 });
             cl.open = open;
             if !open {
@@ -4650,7 +4737,10 @@ impl AppGui {
                             copy_trace = true;
                         }
                     });
-                    egui::ScrollArea::vertical()
+                    let dark_rail = crate::skin::active(ui.ctx());
+                    let finish_dialog = crate::rail::begin(ui, dark_rail);
+                    let out = egui::ScrollArea::vertical()
+                        .scroll_bar_visibility(crate::rail::visibility(dark_rail))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             if lines.is_empty() {
@@ -4668,6 +4758,7 @@ impl AppGui {
                                 );
                             }
                         });
+                    finish_dialog(ui, &out);
                     if ui.button("Close").clicked() {
                         close = true;
                     }
@@ -7802,6 +7893,119 @@ mod project_icon_policy {
         c2.network.offline = true;
         app.cfg = std::sync::Arc::new(c2);
         assert_ne!(g1, app.icon_gen(), "offline switches it again");
+    }
+
+    #[test]
+    fn af3_checked_logo_recovers_from_a_missing_local_icon() {
+        use crate::project_icons::{decode_bounded, installed_art, revision_of};
+        use crate::worker::Ev;
+        let ctx = egui::Context::default();
+        let mut app = AppGui::test_view();
+        std::sync::Arc::make_mut(&mut app.cfg)
+            .network
+            .load_project_icons = true;
+        let mut cmds = Vec::new();
+        let mut row =
+            crate::snapshot::snap_addon("curse:71", "Fixture", "Fixture", "1.0", Some("1.0"), 512);
+        row.pending_update = None;
+        let ask = |app: &mut AppGui,
+                   row: &addons_forever_core::store::AddonState,
+                   cmds: &mut Vec<Cmd>| {
+            app.project_icon_slot(
+                row.provider.as_str(),
+                &row.external_id,
+                installed_art(row),
+                &row.folders,
+                cmds,
+            )
+        };
+        assert!(ask(&mut app, &row, &mut cmds).is_none());
+        let Some(Cmd::LoadProjectIcon {
+            ident,
+            gen,
+            url: None,
+            local_dirs,
+        }) = cmds.pop()
+        else {
+            panic!("expected local lookup before metadata");
+        };
+        app.handle_event(
+            Ev::ProjectIcon {
+                ident,
+                gen,
+                rev: revision_of(None, &local_dirs),
+                image: Err("no file".into()),
+            },
+            &ctx,
+        );
+        row.cached_remote.as_mut().unwrap().icon_url = Some(url().into());
+        assert!(row.icon_url.is_none());
+        assert!(ask(&mut app, &row, &mut cmds).is_none());
+        let Some(Cmd::LoadProjectIcon {
+            ident,
+            gen,
+            url: Some(link),
+            local_dirs,
+        }) = cmds.pop()
+        else {
+            panic!("checked URL must bypass the local miss cooldown");
+        };
+        assert_eq!(link, url());
+        // Deterministic substitute for the HTTP transport, using real PNG bytes.
+        let bytes = include_bytes!("../../../assets/icon-128.png");
+        app.handle_event(
+            Ev::ProjectIcon {
+                ident,
+                gen,
+                rev: revision_of(Some(&link), &local_dirs),
+                image: decode_bounded(bytes),
+            },
+            &ctx,
+        );
+        let tex = ask(&mut app, &row, &mut cmds).expect("decoded project texture");
+        assert_eq!(tex.size(), [128, 128]);
+        assert!(cmds.is_empty());
+    }
+
+    #[test]
+    fn af3_policy_change_precedes_cache_read_and_late_completion() {
+        let ctx = egui::Context::default();
+        let mut app = AppGui::test_view();
+        let mut cmds = Vec::new();
+        let dirs = vec!["Sample".to_string()];
+        let id = crate::project_icons::IconIdent {
+            provider: "curse".into(),
+            external_id: "1".into(),
+        };
+        let local = crate::project_icons::revision_of(None, &["Sample".into()]);
+        let g = app.icon_gen();
+        let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 255]);
+        app.icon_store.insert_ready(&id, &local, g, g, image, &ctx);
+        assert!(app
+            .project_icon_slot("curse", "1", Some(url()), &dirs, &mut cmds)
+            .is_some());
+        assert!(cmds.is_empty());
+        std::sync::Arc::make_mut(&mut app.cfg)
+            .network
+            .load_project_icons = true;
+        assert!(app
+            .project_icon_slot("curse", "1", Some(url()), &dirs, &mut cmds)
+            .is_none());
+        assert_eq!(cmds.len(), 1);
+        let key = id.cache_key();
+        let active = app.icon_store.in_flight[&key].clone();
+        for (gen, rev) in [(g, active.clone()), (app.icon_gen(), local)] {
+            app.handle_event(
+                crate::worker::Ev::ProjectIcon {
+                    ident: id.clone(),
+                    rev,
+                    gen,
+                    image: Err("stale".into()),
+                },
+                &ctx,
+            );
+            assert_eq!(app.icon_store.in_flight.get(&key), Some(&active));
+        }
     }
 
     #[test]

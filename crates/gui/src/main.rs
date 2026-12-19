@@ -10,6 +10,7 @@ mod design;
 mod help;
 mod icon;
 mod project_icons;
+mod rail;
 mod rowstate;
 mod selfupdate;
 mod single;

@@ -26,7 +26,7 @@ pub enum IconTextureKind {
 /// The extensions the local decoder accepts (raster only). BLP is refused
 /// until a bounded decoder and fixtures exist; animated/SVG/HTML never arrive
 /// here (the network path rejects them before decode).
-pub const SUPPORTED_LOCAL_EXTS: &[&str] = &["png", "jpg", "jpeg", "tga", "gif", "bmp"];
+pub const SUPPORTED_LOCAL_EXTS: &[&str] = &["png", "jpg", "jpeg", "tga"];
 
 /// Classify one `IconTexture` value. Traversal, absolute paths, drive
 /// prefixes, UNC, alternate streams, special devices, URLs, and unqualified
@@ -114,7 +114,7 @@ fn strip_prefix_ci_local<'a>(hay: &'a str, needle: &str) -> Option<&'a str> {
     if hay.len() < needle.len() {
         return None;
     }
-    if hay[..needle.len()].eq_ignore_ascii_case(needle) {
+    if hay.get(..needle.len())?.eq_ignore_ascii_case(needle) {
         Some(&hay[needle.len()..])
     } else {
         None
