@@ -1,25 +1,21 @@
 # Help
 
-Addons Forever keeps your World of Warcraft addons up to date, from one
-small window. No website to visit, no account, nothing to install first.
+Manage your World of Warcraft addons from one window. You can scan an
+existing installation without creating an account.
 
 ## Getting started
 
-- Press **Scan** to list the addons you have. The list fills in right away;
-  the app identifies the source of each addon in the background, so update
-  badges appear a moment later.
-- Press **Check updates** to look for newer files. Addons that have one get
-  an update badge with the new version.
-- Press **Update** on one addon, or **Update all** to apply every badge.
-  Progress shows in the header, and every row reports its own result.
-- Press **Remove** on a row (and confirm) to uninstall that addon.
+- Press **Scan** to list installed addons. Source matching continues
+  in the background.
+- Press **Check updates** to find newer compatible files.
+- Choose **Update** for one addon or **Update all** for every available
+  update. Each row shows the result.
+- Choose **Remove** on the row or in its **More actions** menu.
+  Review the folders before you confirm.
 
-Your AddOns folder lives next to World of Warcraft, in the edition folder
-for the client you picked; for WoW: Forever that is
-`.../World of Warcraft/_forever_/Interface/AddOns` (other editions use their
-own folder, for example `_classic_`). If WoW is installed in
-its usual place, the app finds the folder on its own; on the Settings tab
-you can point it somewhere else.
+For WoW: Forever, look under the game folder for
+`_forever_/Interface/AddOns`. If the app cannot find the folder,
+choose it in **Settings**, save, then scan.
 
 ## How the core flows work
 
@@ -50,15 +46,13 @@ exactly which folders will be deleted.
 
 ### The log
 
-Every action is written to the Log tab, in plain text. Filter the list on
-the My Addons tab to find one addon; open the trace of a failed row from
-its row.
+Open **Log** to see scans, installs and updates. Choose **Trace** on
+the row or in its **More actions** menu to see entries for one addon.
 
 ## Keyboard shortcuts
 
-`Ctrl` means `Cmd` on macOS. The shortcuts work while the main window is
-active; they are quiet while a dialog is open (Escape and Enter belong to
-the dialog).
+Use `Cmd` in place of `Ctrl` on macOS. While a dialog is open, Enter and
+Escape apply to that dialog.
 
 | Keys | Action |
 | --- | --- |

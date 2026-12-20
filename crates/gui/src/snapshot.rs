@@ -736,6 +736,57 @@ fn af124_snapshots() {
         return;
     }
     snap("01-my-addons", Tab::Addons, [1440.0, 1040.0], 1.0, true);
+    {
+        let mut app = fixture_app(Tab::Addons);
+        let now = app.now_f();
+        app.updates.clear();
+        app.updates_set.clear();
+        for row in &mut app.addons {
+            row.pending_update = None;
+            app.rows.done(&row.key, "Updated", now);
+        }
+        let count = app.addons.len();
+        app.apply_banner = Some(crate::rowstate::ApplyReport {
+            total: count,
+            updated: count,
+            failed: 0,
+            stopped: false,
+        });
+        let size = [1440.0, 1040.0];
+        let (w, h, buf) = render_inner(&mut app, size, 1.0, true, false, None);
+        emit("v4-clean-batch", size, 1.0, w, h, &buf);
+    }
+    // A settled app never exercises these transient buttons and badges.
+    for (name, dark, ppp) in [
+        ("v4-status-dark", true, 1.0),
+        ("v4-status-hidpi", true, 1.5),
+        ("v4-status-light", false, 1.0),
+    ] {
+        let mut app = fixture_app(Tab::Addons);
+        let now = app.now_f();
+        // Keep the four examples first under either sort order.
+        app.addons.truncate(4);
+        app.updates.clear();
+        app.updates_set.clear();
+        for row in &mut app.addons {
+            row.pending_update = None;
+        }
+        app.rows.done("curse:1001", "Updated", now);
+        app.rows.done("curse:1002", "Updated", now);
+        app.rows.failed("curse:1003", "Download timed out", now);
+        app.rows.running("curse:1004", "download", 0.35);
+        app.busy
+            .insert("curse:1004".into(), ("download".into(), 0.35));
+        app.apply_banner = Some(crate::rowstate::ApplyReport {
+            total: 3,
+            updated: 2,
+            failed: 1,
+            stopped: false,
+        });
+        let size = [1440.0, 1040.0];
+        let (w, h, buf) = render_inner(&mut app, size, ppp, dark, false, None);
+        emit(name, size, ppp, w, h, &buf);
+    }
     snap("08-compact", Tab::Addons, [820.0, 540.0], 1.0, true);
     snap("02-discover", Tab::Discover, [1440.0, 1040.0], 1.0, true);
     snap_discover_results("03-search-results", [1440.0, 1040.0], 1.0, true);

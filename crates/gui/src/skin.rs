@@ -1095,6 +1095,10 @@ pub mod ctl {
     /// between rows).
     pub fn verb_w(ui: &egui::Ui, label: &str) -> f32 {
         let pad = ui.spacing().button_padding.x;
+        // face_button paints three dots in a fixed group without a font.
+        if matches!(label, "⋯" | "⋮") {
+            return 16.0 + 2.0 * pad;
+        }
         ui.fonts_mut(|f| {
             f.layout_no_wrap(label.to_owned(), super::font::row_action(), Color32::WHITE)
         })

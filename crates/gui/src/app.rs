@@ -723,7 +723,7 @@ pub enum ToastTone {
 impl ToastTone {
     pub fn glyph(self) -> &'static str {
         match self {
-            ToastTone::Info => "\u{2139}",
+            ToastTone::Info => "Info",
             ToastTone::Error => "!",
         }
     }
@@ -2000,7 +2000,11 @@ impl AppGui {
                 // it (download/install badges live by their own rules).
                 self.rows.clear_running_with_phase_prefix("scanning");
                 // AF-UI2-C3 (UX P3-1): the §3 startup sentence
-                self.push_log(tabs::scan_done_log(matched, unmatched));
+                self.push_log(format!(
+                    "[{}] {}",
+                    chrono::Local::now().format("%H:%M:%S"),
+                    tabs::scan_done_log(matched, unmatched)
+                ));
             }
             Ev::EnrichProgress { phase, done, total } => {
                 // AF-PERF Phase 3: the provider pass is a visible, cancellable
@@ -2039,7 +2043,11 @@ impl AppGui {
                 // enrichment resolved gets a self-dismissing Done badge.
                 self.rows.clear_running_with_phase_prefix("enriching");
                 // AF-UI2-C3 (UX P3-1): the §3 startup sentence
-                self.push_log(tabs::enrich_done_log(resolved, unresolved));
+                self.push_log(format!(
+                    "[{}] {}",
+                    chrono::Local::now().format("%H:%M:%S"),
+                    tabs::enrich_done_log(resolved, unresolved)
+                ));
             }
             Ev::RowFailed { key, msg } => {
                 // AF-PERF Phase 3: persistent per-row failure with the
@@ -2101,28 +2109,32 @@ impl AppGui {
                 self.check_failures_open = false;
                 // AF-UI2-C3 (AFUI-14 / INT-14): the tray keeps the face
                 self.refresh_tray_tooltip();
-                if offline {
-                    self.push_log("Check: offline mode, results are cache-only");
+                let summary = if offline {
+                    "Check: offline mode, results are cache-only".to_owned()
                 } else if !failed.is_empty() {
                     let labels = failed
                         .iter()
                         .map(|(p, _)| p.as_str())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    self.push_log(format!(
-                        "Check: {} failed ({labels}); showing cached data",
+                    format!(
+                        "Check: {} failed ({labels}). Showing cached data.",
                         crate::design::plural(failed.len(), "source")
-                    ));
+                    )
                 } else if scoped.is_some() {
-                    self.push_log(format!(
+                    format!(
                         "Check (selection): {} available",
                         crate::design::plural(updates.len(), "update")
-                    ));
+                    )
                 } else if updates.is_empty() {
-                    self.push_log("Check: all addons are up to date");
+                    "Check: all addons are up to date".to_owned()
                 } else {
-                    self.push_log(format!("Check updates: {} available", updates.len()));
-                }
+                    format!("Check updates: {} available", updates.len())
+                };
+                self.push_log(format!(
+                    "[{}] {summary}",
+                    chrono::Local::now().format("%H:%M:%S")
+                ));
             }
             Ev::InstallProgress {
                 key,
@@ -2375,10 +2387,10 @@ impl AppGui {
             }
             Ev::Log { line } => {
                 tracing::info!(target: "worker", "{line}");
-                self.logs.push_back(line);
                 if self.logs.len() >= 800 {
                     self.logs.pop_front();
                 }
+                self.logs.push_back(line);
             }
             Ev::SelfUpdateDone { info } => {
                 self.self_update_info = Some(info.clone());
@@ -2488,7 +2500,7 @@ impl AppGui {
             ui.horizontal(|ui| {
                 let label = ui.colored_label(
                     tabs::tone(ui, tabs::Tone::Warn),
-                    egui::RichText::new(format!("\u{26a0} {text}")).strong(),
+                    egui::RichText::new(format!("! {text}")).strong(),
                 );
                 tabs::set_a11y_label(
                     &label,
@@ -3187,21 +3199,7 @@ impl AppGui {
             // is something to clear - no phantom tab stop at an empty
             // filter
             if show_filter_clear(&self.filter) {
-                let clear = if skin {
-                    crate::skin::ctl::button(
-                        ui,
-                        crate::skin::ctl::Part::Steel,
-                        "\u{2715}",
-                        &crate::skin::font::row_action(),
-                        crate::skin::ink::IVORY,
-                        ch,
-                        8.0,
-                        true,
-                        None,
-                    )
-                } else {
-                    ui.button("\u{2715}")
-                };
+                let clear = tabs::dismiss_control(ui, ch);
                 // AF-P3-b spec 3: glyph-only button -> explicit a11y name
                 tabs::set_a11y_label(&clear, egui::Role::Button, true, "Clear the filter".into());
                 clear.clone().on_hover_text(clear_filter_tip());
@@ -3471,13 +3469,7 @@ impl AppGui {
                 }
                 // P1-2: the full 24x24 press target (the small button's
                 // ~21 px floor; the target, not the glyph, is the contract)
-                let dismiss = ui.add_sized(
-                    [
-                        crate::design::col::BANNER_DISMISS_W,
-                        crate::design::col::BANNER_DISMISS_W,
-                    ],
-                    egui::Button::new("\u{2715}"),
-                );
+                let dismiss = tabs::dismiss_control(ui, crate::design::col::BANNER_DISMISS_W);
                 tabs::set_a11y_label(
                     &dismiss,
                     egui::Role::Button,
@@ -3527,7 +3519,7 @@ impl AppGui {
                         self.tab = Tab::Addons;
                     }
                 }
-                let dismiss = ui.small_button("✕");
+                let dismiss = tabs::dismiss_control(ui, crate::design::col::BANNER_DISMISS_W);
                 // AF-P3-b spec 3: glyph-only button -> explicit a11y name
                 tabs::set_a11y_label(
                     &dismiss,
@@ -5555,7 +5547,7 @@ impl eframe::App for AppGui {
                         format!("tray restore report: {text}"),
                     );
                     label.request_focus();
-                    let dismiss = ui.small_button("\u{2715}");
+                    let dismiss = tabs::dismiss_control(ui, crate::design::col::BANNER_DISMISS_W);
                     tabs::set_a11y_label(
                         &dismiss,
                         egui::Role::Button,
@@ -6574,7 +6566,7 @@ mod af_ui2c1_failure_ui_tests {
         // failures ride the red "!" toast (plus the persistent banner);
         // info (zoom, tray) the neutral "i" - 8 s is the floor for INFO only
         assert_eq!(ToastTone::Error.glyph(), "!");
-        assert_eq!(ToastTone::Info.glyph(), "\u{2139}");
+        assert_eq!(ToastTone::Info.glyph(), "Info");
     }
 }
 

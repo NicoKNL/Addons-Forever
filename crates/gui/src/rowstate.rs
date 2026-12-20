@@ -261,20 +261,19 @@ impl ApplyReport {
     }
 }
 
-/// AF-UI2-C3 (AFUI-10 / A-8, lead call D1): the row state chip - icon +
-/// WORD, rendered from the same `badge` state as the old glyph.
+/// The label is text. The view paints each status mark beside its label.
 pub fn chip_text(status: &RowStatus) -> String {
     match status {
-        RowStatus::Running { phase, .. } => format!("\u{27f3} {}", phase_label(phase)),
-        RowStatus::Done { .. } => "\u{2713} Done".to_string(),
-        RowStatus::Failed { .. } => "\u{26a0} Failed".to_string(),
+        RowStatus::Running { phase, .. } => phase_label(phase),
+        RowStatus::Done { .. } => "Done".into(),
+        RowStatus::Failed { .. } => "Failed".into(),
     }
 }
 
 /// AF-UI2-C3 (AFUI-10 / INT-6): the failed row's sub-line - the reason as
 /// text (keyboard/touch reachable; the trace open stays one click away).
 pub fn failure_sub_line(reason: &str) -> String {
-    format!("\u{26a0} {reason} \u{2014} open Trace")
+    format!("{reason} - open Trace")
 }
 
 #[cfg(test)]
@@ -564,22 +563,20 @@ mod af_ui2c3_verify_tests {
     }
 
     #[test]
-    fn the_badge_chips_are_icon_plus_word() {
-        // A-8 (lead call D1: chips win): the three persistent states,
-        // icon + WORD, inside the 62 px slot token
+    fn state_labels_do_not_depend_on_symbol_fonts() {
         assert_eq!(
             chip_text(&RowStatus::Running {
                 phase: "download".into(),
                 frac: 0.4
             }),
-            "\u{27f3} download"
+            "download"
         );
         assert_eq!(
             chip_text(&RowStatus::Done {
                 text: "installed 1.2.3".into(),
                 at: 0.0
             }),
-            "\u{2713} Done"
+            "Done"
         );
         assert_eq!(
             chip_text(&RowStatus::Failed {
@@ -587,7 +584,7 @@ mod af_ui2c3_verify_tests {
                 at: 0.0,
                 acknowledged: false
             }),
-            "\u{26a0} Failed"
+            "Failed"
         );
         // the slot is the AFUI-7 token: 18 -> 62 px (resize-matrix measured)
         assert_eq!(crate::design::col::BADGE_CHIP, 62.0);
@@ -599,7 +596,7 @@ mod af_ui2c3_verify_tests {
         // hover, keyboard/touch reachable
         assert_eq!(
             failure_sub_line("download timed out"),
-            "\u{26a0} download timed out \u{2014} open Trace"
+            "download timed out - open Trace"
         );
     }
 }

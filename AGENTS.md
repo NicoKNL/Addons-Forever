@@ -51,10 +51,8 @@ Addons Forever: a portable addon manager for World of Warcraft: Forever
 - Release artifacts are built by GitHub Actions on tag push (`.github/
   workflows/release.yml`): the official Windows release is
   `x86_64-pc-windows-msvc` (Rust's canonical Windows target: native
-  SEH/panics, no MinGW/MSYS path fragility); `x86_64-pc-windows-gnu`
-  stays the local Linux cross-build dev target + CI compile check +
-  published compat asset so existing GNU installs keep self-updating.
-  Both ship unsigned (SmartScreen reputation tracks signing/download
+  SEH/panics, no MinGW/MSYS path fragility). Windows ships unsigned
+  (SmartScreen reputation tracks signing/download
   reputation, not the toolchain). Linux, and macOS `.app`
   bundles (ad-hoc signed, archive names end `-macos.zip`/`-macos.tar.gz`,
   never `.app.zip`). Artifact names use the version from `Cargo.toml`,

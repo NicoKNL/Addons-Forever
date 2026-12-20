@@ -23,6 +23,18 @@ pub fn visibility(dark: bool) -> ScrollBarVisibility {
     }
 }
 
+/// The panel belongs to the parent. Let only the interior own scroll
+/// input and paint, leaving the pinstripe and all four rivets untouched.
+pub fn framed_content(ui: &mut Ui) -> Ui {
+    let outer = ui.available_rect_before_wrap();
+    let pad = 14.0_f32.min(outer.width().min(outer.height()).max(0.0) * 0.2);
+    let inner = outer.shrink(pad);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    child.set_clip_rect(ui.clip_rect().intersect(inner));
+    ui.advance_cursor_after_rect(outer);
+    child
+}
+
 // Save only the scroll style. No other visual changes escape the widget.
 pub fn begin(ui: &mut Ui, dark: bool) -> impl FnOnce(&mut Ui, &ScrollAreaOutput<()>) + 'static {
     let saved = ui.spacing().scroll;
@@ -62,10 +74,12 @@ fn thumb(track: Rect, view: f32, doc: f32, offset: f32, minimum: f32) -> Option<
 
 fn paint(ui: &Ui, out: &ScrollAreaOutput<()>, minimum: f32) {
     let area = out.inner_rect;
-    let right = (area.right() + WIDTH + GAP).min(ui.clip_rect().right());
+    // Clip the native lane at the parent edge. Moving it left when the
+    // native bar disappears would cover the last column or the frame.
+    let left = area.right() + GAP;
     let track = Rect::from_min_max(
-        egui::pos2(right - WIDTH, area.top()),
-        egui::pos2(right, area.bottom()),
+        egui::pos2(left, area.top()),
+        egui::pos2(left + WIDTH, area.bottom()),
     );
     if !track.is_positive() || !ui.is_rect_visible(track) {
         return;

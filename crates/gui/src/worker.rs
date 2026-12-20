@@ -1025,7 +1025,8 @@ impl Worker {
         // point, exactly once per scan.
         self.save_state_full();
         self.log(format!(
-            "Listed {local_count} addons from disk; identifying sources in the background"
+            "Read {} from disk. Identifying sources in the background.",
+            crate::design::plural(local_count, "addon folder")
         ));
         Some(folders)
     }
@@ -2696,9 +2697,6 @@ async fn dispatch(
                 // AF-P3-c spec 4: a provider-scan report re-keys/commits the
                 // whole view -> full sync (measured in the frame-budget rig).
                 w.save_state_full();
-                w.log(format!(
-                    "Listed {matched} addons from disk ({unmatched} unmanaged)"
-                ));
                 let _ = w.ev.send(Ev::ScanDone { matched, unmatched });
             }
         }
@@ -2724,9 +2722,7 @@ async fn dispatch(
                 w.save_state_full();
                 let resolved = report.matched.len();
                 let unresolved = report.unmatched.len();
-                w.log(format!(
-                    "Identified sources: {resolved} matched, {unresolved} unmanaged"
-                ));
+                // EnrichDone emits the single summary in the GUI.
                 let _ = w.ev.send(Ev::EnrichDone {
                     resolved,
                     unresolved,
@@ -2762,14 +2758,16 @@ async fn dispatch(
                 // AF-P3-c spec 4: the checked store merges back wholesale
                 // (every row's cached metadata/last_check moved) -> full.
                 w.save_state_full();
-                if !outcome.updates.is_empty() {
-                    w.log(format!("{} update(s) available", outcome.updates.len()));
+                // On clean checks CheckDone owns the summary, including
+                // scoped checks. A partial/offline summary still needs a count.
+                if (outcome.offline || !outcome.failed.is_empty()) && !outcome.updates.is_empty() {
+                    w.log(format!(
+                        "{} available",
+                        crate::design::plural(outcome.updates.len(), "update")
+                    ));
                 }
                 for (label, msg) in &outcome.failed {
                     w.log(format!("check: {label} failed: {msg} (cached data used)"));
-                }
-                if outcome.offline {
-                    w.log("check: offline mode, evaluated from cache only");
                 }
                 let _ = w.ev.send(Ev::CheckDone {
                     updates: outcome.updates.clone(),
