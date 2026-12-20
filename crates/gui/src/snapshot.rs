@@ -245,9 +245,13 @@ fn render_inner_ex(
     } else {
         egui::Theme::Light
     });
-    // dev-tool only: the capture scale (the pinned production rule - no
-    // forced scale - lives in the app sources, not here)
-    ctx.set_pixels_per_point(ppp);
+    // ARC-131: do NOT call ctx.set_pixels_per_point(ppp) here. It internally
+    // calls set_zoom_factor, which triggers egui's screen_rect adjustment on
+    // the first pass: the snapshot's screen_rect is overwritten with the
+    // default 10000x10000 viewport scaled by the zoom ratio, and the bottom
+    // panel persists a footer band sized for that bogus height. Instead the
+    // input below pins native_pixels_per_point so pixels_per_point resolves
+    // directly with zoom_factor staying at 1.0.
     if let Some(pre) = pre.as_mut() {
         pre(app, &ctx);
     }
@@ -266,6 +270,19 @@ fn render_inner_ex(
             time: Some(1700000000.0 + frame as f64 * 0.4),
             ..Default::default()
         };
+        // ARC-131: pin native_pixels_per_point so that the capture's
+        // set_pixels_per_point call resolves to zoom_factor 1.0 (a no-op).
+        // Without this, egui's set_zoom_factor screen_rect adjustment on the
+        // first pass overwrites the snapshot's screen_rect with the default
+        // 10000x10000 viewport scaled by the zoom ratio, and the bottom
+        // panel persists a footer band sized for that bogus height.
+        raw.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                native_pixels_per_point: Some(ppp),
+                ..Default::default()
+            },
+        );
         if let Some(ws) = wheels.as_ref() {
             if !ws.is_empty() {
                 // park the virtual pointer over the leaf that receives this
@@ -578,15 +595,16 @@ fn snap_zoom(name: &str, tab: Tab, size: [f32; 2], ppp: f32, dark: bool, zoom: f
     let mut c = (*app.cfg).clone();
     c.ui.scale = zoom;
     app.cfg = std::sync::Arc::new(c);
-    let mut pre = |app: &mut AppGui, ctx: &egui::Context| {
-        // the production path: `ui()` applies the zoom factor itself
-        app.apply_scale(ctx);
-    };
+    app.applied_scale = zoom;
     // the WINDOW physical size stays fixed (as a real resize-free zoom does);
     // the zoom therefore shrinks the logical point budget (1440 pt at zoom
     // 2.5 => 576 pt of layout room)
     let logical = [size[0] / zoom, size[1] / zoom];
-    let (w, h, buf) = render_inner_ex(&mut app, logical, ppp, dark, false, None, Some(&mut pre));
+    // ARC-131: fold the app zoom into the capture ppp. render_inner_ex pins
+    // native_pixels_per_point from this value and never calls set_zoom_factor,
+    // so egui's screen_rect adjustment cannot corrupt the first-pass layout.
+    let effective_ppp = ppp * zoom;
+    let (w, h, buf) = render_inner_ex(&mut app, logical, effective_ppp, dark, false, None, None);
     let zoom_tag = if (zoom - 1.0).abs() < 0.001 {
         String::new()
     } else {

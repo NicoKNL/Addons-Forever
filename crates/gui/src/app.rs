@@ -2747,6 +2747,18 @@ impl AppGui {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // ARC-131: at very narrow logical widths (high app zoom) the
+                // tab strip owns the row; the flavor selector is hidden here
+                // (it stays reachable from Settings) so the right cluster
+                // never clips at the window edge. The layout available width
+                // is already consumed by the tab strip, so the window's
+                // logical width is the reliable signal: at 2.5x on a 1440px
+                // window it is 576pt, below the 700pt floor; the 820pt
+                // compact capture stays above it and keeps the selector.
+                let logical_w = self.window_size.map_or(f32::INFINITY, |w| w.x);
+                if logical_w < 700.0 {
+                    return;
+                }
                 if self.cfg.network.offline {
                     ui.colored_label(tabs::tone(ui, tabs::Tone::Warn), "[offline]");
                 }
@@ -3146,8 +3158,15 @@ impl AppGui {
                 *ui.visuals_mut() = saved;
                 // the mockup's filter-well decorations: the brass magnifier
                 // (left) + the accelerator hint (right) - pure overlay, the
-                // field's own box and caret are untouched
-                crate::skin::ctl::field_ornaments(ui, field_rect, "Ctrl+F");
+                // field's own box and caret are untouched. ARC-131: at narrow
+                // field widths the shortcut would overlap the hint text, so
+                // it is hidden until the field has room for both.
+                let shortcut = if field_rect.width() >= 180.0 {
+                    "Ctrl+F"
+                } else {
+                    ""
+                };
+                crate::skin::ctl::field_ornaments(ui, field_rect, shortcut);
                 if resp.has_focus() {
                     crate::skin::paint_focus_ring(ui.painter(), field_rect, 2.0);
                 }
@@ -3649,10 +3668,21 @@ impl AppGui {
         use crate::skin;
         let scale = self.cfg.ui.scale;
         let tex = skin::textures(ui.ctx());
+        // ARC-131: the compact/ultra-compact class must read the ACTUAL
+        // available width in the header row, not the window size. The window
+        // size is forced to the configured minimum (1080), so at 2.5x app zoom
+        // on a 1440px window the logical width is 576pt but win_w stayed 1080
+        // and the full-size tabs clipped the right cluster. The ui available
+        // width already carries the panel margins and the zoom-shrunk budget.
+        let avail_w = ui.available_width();
         let win_w = self
             .window_size
             .map_or(self.cfg.ui.window_w, |w| w.x.max(self.cfg.ui.window_w));
-        let compact = crate::skin::compact(win_w);
+        let compact = crate::skin::compact(win_w) || avail_w < 760.0;
+        // ultra-compact: below ~620pt the five tabs plus the flavor selector
+        // cannot share the row even at compact geometry; the tab icons drop
+        // (the label keeps the accessible name) so all five tabs fit.
+        let ultra_compact = avail_w < 620.0;
         let h = tabs::row_height_at(
             if compact {
                 crate::skin::geom::TAB_H_COMPACT
@@ -3661,14 +3691,18 @@ impl AppGui {
             },
             scale,
         );
-        let icon_sz = tabs::row_height_at(
-            if compact {
-                crate::skin::geom::TAB_ICON_COMPACT
-            } else {
-                crate::skin::geom::TAB_ICON
-            },
-            scale,
-        );
+        let icon_sz = if ultra_compact {
+            0.0
+        } else {
+            tabs::row_height_at(
+                if compact {
+                    crate::skin::geom::TAB_ICON_COMPACT
+                } else {
+                    crate::skin::geom::TAB_ICON
+                },
+                scale,
+            )
+        };
         let font = if compact {
             // the compact band shrinks the tab face the way the mockup does
             // (33-pt tab, 24-pt icon: the 19-pt heading face rides at ~13)
@@ -3753,19 +3787,21 @@ impl AppGui {
                     rect,
                     egui::Color32::WHITE,
                 );
-                let slot = egui::Rect::from_min_size(
-                    egui::pos2(rect.min.x + pad, rect.center().y - icon_sz / 2.0),
-                    egui::vec2(icon_sz, icon_sz),
-                );
-                tex.paint_icon(ui.painter(), slot, icon, egui::Color32::WHITE);
-                // the slot frame: black keyline + brass bevel (the guide's
-                // painted-icon recipe, as strokes)
-                ui.painter().rect_stroke(
-                    slot.expand(0.5),
-                    2.0,
-                    egui::Stroke::new(1.0, egui::Color32::BLACK),
-                    egui::StrokeKind::Outside,
-                );
+                if !ultra_compact {
+                    let slot = egui::Rect::from_min_size(
+                        egui::pos2(rect.min.x + pad, rect.center().y - icon_sz / 2.0),
+                        egui::vec2(icon_sz, icon_sz),
+                    );
+                    tex.paint_icon(ui.painter(), slot, icon, egui::Color32::WHITE);
+                    // the slot frame: black keyline + brass bevel (the guide's
+                    // painted-icon recipe, as strokes)
+                    ui.painter().rect_stroke(
+                        slot.expand(0.5),
+                        2.0,
+                        egui::Stroke::new(1.0, egui::Color32::BLACK),
+                        egui::StrokeKind::Outside,
+                    );
+                }
                 // the real widget: the same selectable-button the classic
                 // path's `selectable_value` adds, transparent face (the
                 // texture IS the face), full-tab rect hit area
