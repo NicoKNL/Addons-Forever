@@ -3949,6 +3949,15 @@ impl AppGui {
         let tex = crate::skin::textures(ui.ctx());
         let bg = ui.ctx().layer_painter(egui::LayerId::background());
         tex.paint_background(&bg, screen);
+        // the eagles, crest and corner knots: pushed out over the window's
+        // transparent margin when there is one (clip to the whole window)
+        let mut orn = bg.clone();
+        orn.set_clip_rect(ui.ctx().viewport_rect());
+        let overhang = crate::chrome::overhang_for(
+            self.chrome_margin(ui.ctx()),
+            crate::skin::frame_scale(screen.size()),
+        );
+        tex.paint_ornaments(&orn, screen, overhang);
         // the wordmark: centered under the sapphire crest (the guide's
         // 728 x 62 box at (w/2, 8.4% of the client height); the
         // transparent margins in the art are part of the box).
@@ -5399,6 +5408,25 @@ impl AppGui {
 }
 
 impl eframe::App for AppGui {
+    /// The window is transparent (`main::startup_options`): only what the
+    /// app paints is visible, which is how the skin's ornaments overhang.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    /// The chrome margin rides the safe-area insets, so `content_rect` is
+    /// the app body for every panel, modal and window (see `chrome`).
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let viewport = raw_input
+            .screen_rect
+            .map_or_else(|| ctx.viewport_rect().size(), |r| r.size());
+        let info = raw_input.viewport();
+        let fills_screen = info.maximized.unwrap_or(false) || info.fullscreen.unwrap_or(false);
+        let skin_on = ctx.global_style().visuals.dark_mode;
+        let margin = crate::chrome::margin_for(viewport, skin_on, fills_screen);
+        raw_input.safe_area_insets = Some(crate::chrome::insets(margin));
+    }
+
     /// Runs before every UI pass, and also while the window is hidden (tray).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events(ctx);
@@ -5516,10 +5544,82 @@ impl eframe::App for AppGui {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // The window draws its own chrome: the body is the content rect
+        // (the viewport minus the transparent margin), and the whole app
+        // lives inside it; the caption, drag and resize zones go on top.
+        let body = ui.ctx().content_rect();
+        crate::chrome::paint_shadow(ui.ctx(), body, self.chrome_margin(ui.ctx()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            self.body_ui(ui);
+        });
+        self.chrome_over(ui, body);
+    }
+}
+
+impl AppGui {
+    /// The transparent margin this frame (zero when the body fills the
+    /// window: classic theme, maximized, full screen).
+    pub(crate) fn chrome_margin(&self, ctx: &egui::Context) -> f32 {
+        ctx.input(|i| i.safe_area_insets().0.top)
+    }
+
+    /// The classic theme's caption strip: the title on the left, the
+    /// caption buttons on the right, the rest drags the window. (The skin
+    /// has no strip: its header band carries the same controls.)
+    pub(crate) fn classic_caption(&mut self, ui: &mut egui::Ui) {
+        let side = 26.0;
+        egui::Panel::top("af-caption")
+            .exact_size(side + 4.0)
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                crate::chrome::drag_area(ui, rect);
+                ui.painter().text(
+                    egui::pos2(rect.min.x + 4.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &self.window_title,
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    ui.visuals().strong_text_color(),
+                );
+                crate::chrome::caption_buttons(
+                    ui,
+                    egui::pos2(rect.max.x, rect.center().y - side * 0.5),
+                    side,
+                    false,
+                );
+            });
+    }
+
+    /// The skin's caption controls: the header band above the tab strip
+    /// drags the window, and the buttons sit at the wordmark's height,
+    /// left of the right eagle. Then the resize edges, on top of all.
+    pub(crate) fn chrome_over(&mut self, ui: &mut egui::Ui, body: egui::Rect) {
+        if self.skin_on {
+            let (top_band, _) = self.shell_bands(true, body.height());
+            let band = egui::Rect::from_min_max(
+                body.min,
+                egui::pos2(body.max.x, body.min.y + top_band.max(0.0)),
+            );
+            crate::chrome::drag_area(ui, band);
+            let s = crate::skin::frame_scale(body.size());
+            let side = (34.0 * s).clamp(22.0, 30.0);
+            // the wordmark row: between the crest's bottom and the tabs
+            let mid_y = (body.min.y + 48.0 * s + band.max.y) * 0.5;
+            let right = body.max.x - 168.0 * s;
+            crate::chrome::caption_buttons(ui, egui::pos2(right, mid_y - side * 0.5), side, true);
+        }
+        let margin = self.chrome_margin(ui.ctx());
+        crate::chrome::resize_edges(ui, body, margin);
+    }
+
+    /// Everything inside the window body (the former whole-window `ui`).
+    fn body_ui(&mut self, ui: &mut egui::Ui) {
         // ARC-124: the vanilla skin backdrop (Dark only; Light keeps the
         // classic chrome), painted on the root background layer BEFORE the
         // panels so the rails/gryphons/leather sit behind the real widgets.
         let skin = self.paint_vanilla_backdrop(ui);
+        if !skin {
+            self.classic_caption(ui);
+        }
         self.zoom_shortcuts(&ui.ctx().clone());
         // AF-P3-b spec 1: global accelerators, once per frame like the zoom keys
         self.accelerators(&ui.ctx().clone());

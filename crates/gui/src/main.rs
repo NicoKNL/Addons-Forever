@@ -5,6 +5,7 @@
 //! addons-forever — portable WoW: Forever addon manager (egui GUI).
 
 mod app;
+mod chrome;
 mod cli;
 mod design;
 mod help;
@@ -187,12 +188,21 @@ fn main() -> eframe::Result<()> {
 /// every factor and the min window keeps the 820x540 layout floor (the
 /// resize-matrix contract) at 1.0 and 2.0 alike. The [ui] scale slider rides
 /// ON TOP of the OS factor via `ctx.set_zoom_factor` (see `AppGui::apply_scale`).
+///
+/// The window draws its own chrome (`chrome`): no OS title bar or border,
+/// and a transparent surface so the skin's ornaments can hang past the app
+/// body. The minimum is the 820 x 540 body floor plus that margin. The OS
+/// shadow is off (macOS would derive it from the first frame's alpha and
+/// ghost on resize); `chrome::paint_shadow` draws one instead.
 pub fn startup_options(cfg: &addons_forever_core::config::AppConfig) -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Addons Forever")
             .with_inner_size([cfg.ui.window_w, cfg.ui.window_h])
-            .with_min_inner_size(design::window::MIN)
+            .with_min_inner_size(chrome::MIN_OUTER)
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_has_shadow(false)
             .with_icon(icon::window_icon()),
         // no persistence file: window size lives in the ini, zoom too
         persistence_path: None,
@@ -682,11 +692,13 @@ mod af_ui2c2_dpi_tests {
     fn the_window_floor_is_expressed_in_points() {
         // 820x540 POINTS (the fill-contract floor at scale 1): the OS DPI
         // factor converts, so 125/150/200% scaling can never shrink the app
-        // below the size the resize-matrix measures.
+        // below the size the resize-matrix measures. The window adds the
+        // chrome margin on every side; the body keeps the floor.
         let opts = startup_options(&cfg());
+        let room = 2.0 * crate::chrome::MIN_MARGIN_ROOM;
         assert_eq!(
             opts.viewport.min_inner_size,
-            Some(egui::vec2(820.0, 540.0)),
+            Some(egui::vec2(820.0 + room, 540.0 + room)),
             "min window in points"
         );
         assert_eq!(

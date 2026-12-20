@@ -47,6 +47,17 @@ pub mod art {
     pub const FLOURISH: &[u8] = include_bytes!("../../../assets/skin/parts/flourish.png");
     pub const WORDMARK: &[u8] = include_bytes!("../../../assets/skin/parts/wordmark.png");
 
+    /// The frame's ornaments, cut out of the original frame art (which now
+    /// carries plain rails under them) so they can overhang the window body.
+    pub const ORN_EAGLE_LEFT: &[u8] =
+        include_bytes!("../../../assets/skin/parts/orn-eagle-left.png");
+    pub const ORN_EAGLE_RIGHT: &[u8] =
+        include_bytes!("../../../assets/skin/parts/orn-eagle-right.png");
+    pub const ORN_CREST: &[u8] = include_bytes!("../../../assets/skin/parts/orn-crest.png");
+    pub const ORN_KNOT_LEFT: &[u8] = include_bytes!("../../../assets/skin/parts/orn-knot-left.png");
+    pub const ORN_KNOT_RIGHT: &[u8] =
+        include_bytes!("../../../assets/skin/parts/orn-knot-right.png");
+
     pub const FONT_ECZAR: &[u8] =
         include_bytes!("../../../assets/skin/fonts/eczar/Eczar_700Bold.ttf");
     pub const FONT_LORA: &[u8] =
@@ -262,6 +273,8 @@ pub struct SkinTextures {
     book: TextureHandle,
     icons: TextureHandle,
     marks: TextureHandle,
+    /// in `ornament::ALL` order
+    ornaments: Vec<TextureHandle>,
 }
 
 const TEXTURE_OPTS: TextureOptions = TextureOptions::LINEAR;
@@ -291,6 +304,7 @@ impl SkinTextures {
             book: tex("af-skin-book", art::BOOK),
             icons: tex("af-skin-icons", art::ICONS),
             marks: tex("af-skin-marks", art::MARKS),
+            ornaments: ornament::ALL.iter().map(|o| tex(o.name, o.bytes)).collect(),
         }
     }
 }
@@ -487,8 +501,9 @@ impl SkinTextures {
         );
     }
 
-    /// Source and destination share all grid edges. The sapphire already
-    /// exists in frame.png. Only the two plain rail spans absorb extra width.
+    /// Source and destination share all grid edges. Only the two plain rail
+    /// spans absorb extra width. The ornaments are not in frame.png: they
+    /// are separate sprites (`paint_ornaments`), painted over this.
     pub fn paint_background(&self, painter: &egui::Painter, rect: Rect) {
         let w = rect.width();
         let h = rect.height();
@@ -497,7 +512,7 @@ impl SkinTextures {
         }
         let ppp = painter.ctx().pixels_per_point();
         let snap = |p: f32| (p * ppp).round() / ppp;
-        let s = 0.94_f32.min(w / 1536.0).min(h / 1024.0);
+        let s = frame_scale(rect.size());
         let x = [
             0.0,
             240.0 * s,
@@ -520,6 +535,133 @@ impl SkinTextures {
                 let uv = Rect::from_min_max(Pos2::new(u[i], v[j]), Pos2::new(u[i + 1], v[j + 1]));
                 painter.image(id, dst, uv, Color32::WHITE);
             }
+        }
+    }
+
+    /// The eagles, the crest and the corner knots, placed where the frame
+    /// art had them and then pushed outward by `overhang` (0 = flush, 1 =
+    /// the full `ornament::Ornament::out` offset). With a transparent
+    /// window margin around `body`, the pushed part hangs outside the
+    /// rectangle. The painter's clip must allow that (see `chrome`).
+    pub fn paint_ornaments(&self, painter: &egui::Painter, body: Rect, overhang: f32) {
+        if body.width() <= 0.0 || body.height() <= 0.0 {
+            return;
+        }
+        let s = frame_scale(body.size());
+        for (o, tex) in ornament::ALL.iter().zip(&self.ornaments) {
+            let r = o.rect_in(body, s, overhang);
+            painter.image(
+                tex.id(),
+                r,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    }
+}
+
+/// The frame art's scale for a body of `size` points (the art is drawn at
+/// most at 0.94 of its 1536 x 1024 source pixels per point).
+pub fn frame_scale(size: egui::Vec2) -> f32 {
+    0.94_f32.min(size.x / 1536.0).min(size.y / 1024.0)
+}
+
+/// The ornament sprites: where each one sat in the original 1536 x 1024
+/// frame art (its sprite canvas, baked drop shadow included), which corner
+/// or edge it is anchored to, and how far it moves outward to overhang the
+/// window body. All numbers are frame-art pixels.
+pub mod ornament {
+    use egui::{Pos2, Rect, Vec2};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Anchor {
+        TopLeft,
+        TopCenter,
+        TopRight,
+        BottomLeft,
+        BottomRight,
+    }
+
+    pub struct Ornament {
+        pub name: &'static str,
+        pub bytes: &'static [u8],
+        /// sprite canvas origin in the frame art, px
+        pub at: [f32; 2],
+        /// sprite size, px (the PNG's own extent)
+        pub size: [f32; 2],
+        pub anchor: Anchor,
+        /// outward offset at full overhang, px
+        pub out: [f32; 2],
+    }
+
+    pub const FRAME_W: f32 = 1536.0;
+    pub const FRAME_H: f32 = 1024.0;
+
+    /// The deepest overhang past the body edge, frame px: the window margin
+    /// must be at least this deep for nothing to clip.
+    pub const MAX_OVERHANG: f32 = 22.0;
+
+    pub const ALL: [Ornament; 5] = [
+        Ornament {
+            name: "af-skin-orn-eagle-left",
+            bytes: super::art::ORN_EAGLE_LEFT,
+            at: [2.0, 1.0],
+            size: [157.0, 207.0],
+            anchor: Anchor::TopLeft,
+            out: [-22.0, -22.0],
+        },
+        Ornament {
+            name: "af-skin-orn-crest",
+            bytes: super::art::ORN_CREST,
+            at: [642.0, 1.0],
+            size: [253.0, 63.0],
+            anchor: Anchor::TopCenter,
+            out: [0.0, -20.0],
+        },
+        Ornament {
+            name: "af-skin-orn-eagle-right",
+            bytes: super::art::ORN_EAGLE_RIGHT,
+            at: [1378.0, 1.0],
+            size: [156.0, 206.0],
+            anchor: Anchor::TopRight,
+            out: [22.0, -22.0],
+        },
+        Ornament {
+            name: "af-skin-orn-knot-left",
+            bytes: super::art::ORN_KNOT_LEFT,
+            at: [2.0, 902.0],
+            size: [135.0, 119.0],
+            anchor: Anchor::BottomLeft,
+            out: [-16.0, 16.0],
+        },
+        Ornament {
+            name: "af-skin-orn-knot-right",
+            bytes: super::art::ORN_KNOT_RIGHT,
+            at: [1402.0, 912.0],
+            size: [133.0, 106.0],
+            anchor: Anchor::BottomRight,
+            out: [16.0, 16.0],
+        },
+    ];
+
+    impl Ornament {
+        /// The sprite's rect for a frame painted into `body` at scale `s`.
+        /// Corners keep their distance to their own corner, the crest keeps
+        /// its distance to the center line (the frame's nine-slice grid).
+        pub fn rect_in(&self, body: Rect, s: f32, overhang: f32) -> Rect {
+            let [x, y] = self.at;
+            let [w, h] = self.size;
+            let left = match self.anchor {
+                Anchor::TopLeft | Anchor::BottomLeft => body.min.x + x * s,
+                Anchor::TopCenter => body.center().x + (x - FRAME_W / 2.0) * s,
+                Anchor::TopRight | Anchor::BottomRight => body.max.x - (FRAME_W - x) * s,
+            };
+            let top = match self.anchor {
+                Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => body.min.y + y * s,
+                Anchor::BottomLeft | Anchor::BottomRight => body.max.y - (FRAME_H - y) * s,
+            };
+            let shift = Vec2::new(self.out[0], self.out[1]) * s * overhang;
+            Rect::from_min_size(Pos2::new(left, top) + shift, Vec2::new(w, h) * s)
         }
     }
 }

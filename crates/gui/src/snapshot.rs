@@ -260,14 +260,27 @@ fn render_inner_ex(
         // AF124 (Audit G): the capture runs the app's OWN shell builder
         // (backdrop, header band, tab strip + cluster, footer, tab body) -
         // no reassembled copy that can drift from the running window.
-        let skin = app.paint_vanilla_backdrop(ui);
-        app.shell_panels(ui, skin, dialogs);
+        // The window chrome exactly as the live `ui` lays it out: the body
+        // is the content rect inside the transparent margin.
+        let body = ui.ctx().content_rect();
+        crate::chrome::paint_shadow(ui.ctx(), body, app.chrome_margin(ui.ctx()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            let skin = app.paint_vanilla_backdrop(ui);
+            if !skin {
+                app.classic_caption(ui);
+            }
+            app.shell_panels(ui, skin, dialogs);
+        });
+        app.chrome_over(ui, body);
     }
+    // the live window's margin (the skin is the dark theme)
+    let margin = crate::chrome::margin_for(Vec2::new(size[0], size[1]), dark, false);
 
     let input = |frame: usize| {
         let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]))),
             time: Some(1700000000.0 + frame as f64 * 0.4),
+            safe_area_insets: Some(crate::chrome::insets(margin)),
             ..Default::default()
         };
         // ARC-131: pin native_pixels_per_point so that the capture's
@@ -361,7 +374,13 @@ fn render_inner_ex(
     let w = (size[0] * ppp_out).round() as usize;
     let h = (size[1] * ppp_out).round() as usize;
     let mut r = Raster::new(w, h);
-    r.clear(ctx.global_style().visuals.panel_fill);
+    // a light "desktop" behind a transparent margin, so the overhang and
+    // the shadow show in the capture
+    r.clear(if margin > 0.0 {
+        Color32::from_rgb(196, 202, 210)
+    } else {
+        ctx.global_style().visuals.panel_fill
+    });
     let white = ColorImage::from_rgb([1, 1], &[255, 255, 255]);
     for cp in &prims {
         if let Primitive::Mesh(m) = &cp.primitive {
