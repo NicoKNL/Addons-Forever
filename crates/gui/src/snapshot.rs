@@ -567,6 +567,8 @@ fn fixture_app(tab: Tab) -> AppGui {
             "[12:25:47] identified sources: 45 matched, 1 unmanaged",
             "[12:25:47] 11 update(s) available",
             "[12:25:59] Check updates: 11 available",
+            "[12:26:00] 11 updates available",
+            "[12:26:01] Check (selection): 3 updates available",
             "cached latest files for 46 addons",
             "[12:26:02] fetching one file failed: network offline (fixture)",
         ]

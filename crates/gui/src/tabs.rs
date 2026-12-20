@@ -4344,20 +4344,19 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     let mut save_msg: Option<String> = None;
     let cfg_snapshot = app.cfg.clone();
 
-    // AF-UI2-P1 (P1-4): the pinned action bar (Panel::bottom, inside the
-    // tab, above the global status bar): the Save row used to live at the
-    // bottom of the scroll content - off-screen at 1080x760 AND at 820/200 %
-    // while the yellow warning said `press Save settings below`. The bar
-    // carries `[ Save settings ]` (the AFUI-8 primary) + `[ Revert ]`
-    // (outline), right-aligned; the left side the dirty state (weak). The
-    // scroll area below fills panel-minus-bar. The yellow `NOT SAVED`
-    // warning stays in the content.
+    // AF-UI2-P1 (P1-4) / ARC-140: the pinned action bar, manually laid out
+    // at the bottom of the tab's available rect (NOT a nested Panel::bottom -
+    // a panel nested inside the shell's CentralPanel does not reliably shrink
+    // the available rect for the ScrollArea that follows it, so the scroll
+    // content ran behind the bar and the Portable setup card's bottom was
+    // clipped at the save strip). The bar carries `[ Save settings ]`
+    // (the AFUI-8 primary) + `[ Revert ]` (outline), right-aligned; the left
+    // side the dirty state (weak). The scroll area fills panel-minus-bar.
     //
-    // The bar renders FIRST (panels reserve their edge before the central
-    // area); its dirty state reads the form at the top of the frame - the
-    // per-field writes land as the scroll area renders, one frame of lag
-    // (the pattern every live form in the tab layer uses); the click
-    // actions run on the FINAL form, below.
+    // The bar renders FIRST in its own child UI; its dirty state reads the
+    // form at the top of the frame - the per-field writes land as the scroll
+    // area renders, one frame of lag (the pattern every live form in the tab
+    // layer uses); the click actions run on the FINAL form, below.
     let dirty_n = settings_dirty_count(&form, &cfg_snapshot);
     let dark = ui.visuals().dark_mode;
     // ARC-124 phase 4: the vanilla skin drives the Settings panels (04);
@@ -4365,100 +4364,107 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
     let skin = app.skin_on;
     let mut save_now = false;
     let mut revert_now = false;
-    egui::Panel::bottom("settings-actions").show(ui, |ui| {
-        ui.horizontal(|ui| {
-            if skin {
-                // AF124 (Audit E3): the saved line is REAL LANES - the check
-                // owns a reserved slot, then the state word, then the
-                // divider diamond, then the filename. Nothing paints on top
-                // of an unallocated glyph any more (the old two-space gutter
-                // + offset paint put the check on the first letter and the
-                // divider on the filename).
-                if dirty_n == 0 {
-                    let (slot, _) =
-                        ui.allocate_at_least(egui::vec2(15.0, 14.0), egui::Sense::hover());
-                    crate::skin::ctl::check_bullet(ui, slot.center(), 7.0);
-                    ui.add_space(4.0);
-                }
-                let lbl = ui.label(
-                    egui::RichText::new(dirty_state_text(dirty_n))
-                        .color(if dirty_n == 0 {
-                            crate::skin::ink::UPDATE
-                        } else {
-                            tone(ui, Tone::Warn)
-                        })
-                        .strong(),
-                );
-                let _ = lbl;
-                let (dslot, _) = ui.allocate_at_least(egui::vec2(12.0, 8.0), egui::Sense::hover());
-                crate::skin::ctl::diamond(
-                    ui.painter(),
-                    dslot.center(),
-                    2.4,
-                    crate::skin::ink::GOLD,
-                );
-                ui.label(
-                    egui::RichText::new("addons-forever.ini")
-                        .color(crate::skin::ink::FOLDER)
-                        .small(),
-                );
-            } else {
-                ui.weak(dirty_state_text(dirty_n));
+
+    // Manually split the available rect: the action bar reserves the bottom
+    // strip, the scroll area gets everything above it.
+    let tab_rect = ui.available_rect_before_wrap();
+    // The bar height: the action buttons' floor plus vertical breathing room
+    // (the bar's horizontal layout centers the buttons vertically).
+    let bar_h = DIALOG_ACTION_MIN_H + 16.0;
+    let bar_rect = egui::Rect::from_min_max(
+        egui::Pos2::new(tab_rect.min.x, tab_rect.max.y - bar_h),
+        tab_rect.max,
+    );
+    let content_rect = egui::Rect::from_min_max(
+        tab_rect.min,
+        egui::Pos2::new(tab_rect.max.x, bar_rect.min.y),
+    );
+
+    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
+    bar_ui.horizontal(|ui| {
+        if skin {
+            // AF124 (Audit E3): the saved line is REAL LANES - the check
+            // owns a reserved slot, then the state word, then the
+            // divider diamond, then the filename. Nothing paints on top
+            // of an unallocated glyph any more (the old two-space gutter
+            // + offset paint put the check on the first letter and the
+            // divider on the filename).
+            if dirty_n == 0 {
+                let (slot, _) = ui.allocate_at_least(egui::vec2(15.0, 14.0), egui::Sense::hover());
+                crate::skin::ctl::check_bullet(ui, slot.center(), 7.0);
+                ui.add_space(4.0);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let save = if skin {
-                    crate::skin::ctl::button_rtl(
-                        ui,
-                        crate::skin::ctl::Part::Crimson,
-                        "Save settings",
-                        &crate::skin::font::action(),
-                        crate::skin::ink::IVORY,
-                        DIALOG_ACTION_MIN_H,
-                        12.0,
-                        true,
-                        Some("save"),
-                    )
-                } else {
-                    ui.add(primary_button("Save settings", DIALOG_ACTION_MIN_H, dark))
-                };
-                set_a11y_label(
-                    &save,
-                    egui::Role::Button,
-                    true,
-                    "Save settings - writes addons-forever.ini".into(),
-                );
-                save.clone().on_hover_text(crate::design::tip(
+            let lbl = ui.label(
+                egui::RichText::new(dirty_state_text(dirty_n))
+                    .color(if dirty_n == 0 {
+                        crate::skin::ink::UPDATE
+                    } else {
+                        tone(ui, Tone::Warn)
+                    })
+                    .strong(),
+            );
+            let _ = lbl;
+            let (dslot, _) = ui.allocate_at_least(egui::vec2(12.0, 8.0), egui::Sense::hover());
+            crate::skin::ctl::diamond(ui.painter(), dslot.center(), 2.4, crate::skin::ink::GOLD);
+            ui.label(
+                egui::RichText::new("addons-forever.ini")
+                    .color(crate::skin::ink::FOLDER)
+                    .small(),
+            );
+        } else {
+            ui.weak(dirty_state_text(dirty_n));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let save = if skin {
+                crate::skin::ctl::button_rtl(
+                    ui,
+                    crate::skin::ctl::Part::Crimson,
                     "Save settings",
-                    "the whole config applies on Save",
-                ));
-                if save.clicked() {
-                    save_now = true;
-                }
-                let revert = if skin {
-                    crate::skin::ctl::button_rtl(
-                        ui,
-                        crate::skin::ctl::Part::Steel,
-                        "Revert",
-                        &crate::skin::font::action(),
-                        crate::skin::ink::GOLD,
-                        DIALOG_ACTION_MIN_H,
-                        12.0,
-                        true,
-                        None,
-                    )
-                } else {
-                    ui.add(
-                        egui::Button::new("Revert").min_size(egui::vec2(0.0, DIALOG_ACTION_MIN_H)),
-                    )
-                };
-                set_a11y_label(&revert, egui::Role::Button, true, "Revert".into());
-                revert
-                    .clone()
-                    .on_hover_text(crate::design::tip("Revert", "back to the last saved"));
-                if revert.clicked() {
-                    revert_now = true;
-                }
-            });
+                    &crate::skin::font::action(),
+                    crate::skin::ink::IVORY,
+                    DIALOG_ACTION_MIN_H,
+                    12.0,
+                    true,
+                    Some("save"),
+                )
+            } else {
+                ui.add(primary_button("Save settings", DIALOG_ACTION_MIN_H, dark))
+            };
+            set_a11y_label(
+                &save,
+                egui::Role::Button,
+                true,
+                "Save settings - writes addons-forever.ini".into(),
+            );
+            save.clone().on_hover_text(crate::design::tip(
+                "Save settings",
+                "the whole config applies on Save",
+            ));
+            if save.clicked() {
+                save_now = true;
+            }
+            let revert = if skin {
+                crate::skin::ctl::button_rtl(
+                    ui,
+                    crate::skin::ctl::Part::Steel,
+                    "Revert",
+                    &crate::skin::font::action(),
+                    crate::skin::ink::GOLD,
+                    DIALOG_ACTION_MIN_H,
+                    12.0,
+                    true,
+                    None,
+                )
+            } else {
+                ui.add(egui::Button::new("Revert").min_size(egui::vec2(0.0, DIALOG_ACTION_MIN_H)))
+            };
+            set_a11y_label(&revert, egui::Role::Button, true, "Revert".into());
+            revert
+                .clone()
+                .on_hover_text(crate::design::tip("Revert", "back to the last saved"));
+            if revert.clicked() {
+                revert_now = true;
+            }
         });
     });
 
@@ -4473,11 +4479,12 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
         self_update_info: self_update_info.clone(),
         app_update_available: app_update_available.clone(),
     };
-    let finish_rail = crate::rail::begin(ui, skin);
+    let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
+    let finish_rail = crate::rail::begin(&mut content_ui, skin);
     let out = egui::ScrollArea::vertical()
         .scroll_bar_visibility(crate::rail::visibility(skin))
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show(&mut content_ui, |ui| {
             // ARC-124 (04): the mockup's grid - the full-width client panel,
             // two pairs of side-by-side panels, then the full-width portable
             // setup (the guide: "two columns when they fit, else single
@@ -4588,8 +4595,7 @@ pub fn settings_tab(app: &mut AppGui, ui: &mut egui::Ui) {
                 );
             }
         });
-
-    finish_rail(ui, &out);
+    finish_rail(&mut content_ui, &out);
     // P1-4: the deferred actions of the pinned bar (the bar renders before
     // the scroll area - layout - the form edits land during it, so the
     // clicks apply to the frame's FINAL form, the tab's deferred pattern)
@@ -5652,13 +5658,19 @@ pub fn split_log_stamp(line: &str) -> (&str, &str) {
     ("", line)
 }
 
-/// ARC-124 (05): the update-STATE lines the guide's green marks (the mockup
-/// tints exactly these: "N update(s) available" / "Check updates: N
-/// available"). Keyword set, not per-example string matching.
+/// ARC-124 (05) / ARC-140: the update-STATE lines the guide's green marks.
+/// Matches every summary shape the worker and app emit: "N update(s)
+/// available" (legacy fixture), "N update available" / "N updates available"
+/// (worker's partial/offline count via `design::plural`), "Check updates: N
+/// available", "Check (selection): N update(s) available" (scoped check), and
+/// "updates found". Keyword set, not per-example string matching.
 pub fn is_update_state_line(body: &str) -> bool {
     let l = body.to_lowercase();
     l.contains("update(s) available")
+        || l.contains("update available")
+        || l.contains("updates available")
         || l.starts_with("check updates:")
+        || l.starts_with("check (selection):")
         || l.contains("updates found")
 }
 
@@ -9295,20 +9307,25 @@ mod af_ui2p1_settings_bar_tests {
 
     #[test]
     fn the_save_row_is_pinned_above_the_status_bar() {
-        // the bar is a Panel::bottom inside the tab, rendered BEFORE the
-        // scroll area (the reserve-before-content order egui requires);
-        // the Save verb is the AFUI-8 primary at the 28 pt floor
+        // ARC-140: the bar is a manually-laid-out child UI at the bottom of
+        // the tab's available rect (NOT a nested Panel::bottom - a panel
+        // nested inside the shell's CentralPanel does not reliably shrink
+        // the available rect for the ScrollArea that follows it). The bar
+        // renders BEFORE the scroll area; the Save verb is the AFUI-8
+        // primary at the 28 pt floor.
         let src = std::fs::read_to_string(format!("{}/src/tabs.rs", env!("CARGO_MANIFEST_DIR")))
             .expect("source");
         let bar = src
-            .find("Panel::bottom(\"settings-actions\")")
-            .expect("the pinned bar (P1-4)");
+            .find("let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));")
+            .expect("the pinned bar (ARC-140)");
         let scroll = src
-            .find(".auto_shrink([false, false])")
+            .find(
+                "let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));",
+            )
             .expect("the settings scroll area");
         assert!(
             bar < scroll,
-            "the bar reserves its edge before the scroll area"
+            "the bar reserves its rect before the scroll area"
         );
         assert!(
             src.contains("primary_button(\"Save settings\""),
@@ -9342,7 +9359,9 @@ mod af_ui2p1_settings_bar_tests {
         // restores the snapshot: the deferred pattern, pinned at the site
         let src = std::fs::read_to_string(format!("{}/src/tabs.rs", env!("CARGO_MANIFEST_DIR")))
             .expect("source");
-        let bar = src.find("Panel::bottom(\"settings-actions\")").unwrap();
+        let bar = src
+            .find("let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));")
+            .unwrap();
         let tail = &src[bar..];
         // ARC-127 v3: the save now carries an identity and is acknowledged
         // by the worker; the WHOLE draft is still submitted.
@@ -10417,4 +10436,45 @@ fn row_verb_hidden_lane(ui: &mut egui::Ui, w: f32) -> bool {
         egui::Sense::hover(),
     );
     rect.is_positive()
+}
+
+// ARC-140: the update-green classifier must match every summary shape the
+// worker and app emit. The old keyword set missed the `design::plural`
+// output ("N update available" / "N updates available") and the scoped
+// "Check (selection): ..." prefix.
+#[cfg(test)]
+mod af140_update_state_line_tests {
+    use super::*;
+
+    #[test]
+    fn matches_legacy_and_new_update_summaries() {
+        // legacy fixture shape (literal "(s)")
+        assert!(is_update_state_line("11 update(s) available"));
+        // worker partial/offline count via design::plural
+        assert!(is_update_state_line("1 update available"));
+        assert!(is_update_state_line("11 updates available"));
+        // app CheckDone summaries
+        assert!(is_update_state_line("Check updates: 11 available"));
+        assert!(is_update_state_line(
+            "Check (selection): 1 update available"
+        ));
+        assert!(is_update_state_line(
+            "Check (selection): 3 updates available"
+        ));
+        // the third legacy keyword
+        assert!(is_update_state_line("2 updates found"));
+    }
+
+    #[test]
+    fn rejects_non_update_lines() {
+        assert!(!is_update_state_line("Check: all addons are up to date"));
+        assert!(!is_update_state_line(
+            "Check: offline mode, results are cache-only"
+        ));
+        assert!(!is_update_state_line(
+            "Check: 2 sources failed (curse, wowi). Showing cached data."
+        ));
+        assert!(!is_update_state_line("addons-forever 0.4.0 starting"));
+        assert!(!is_update_state_line("cached latest files for 46 addons"));
+    }
 }
