@@ -579,7 +579,7 @@ fn fixture_app(tab: Tab) -> AppGui {
     app.tab = tab;
     app.logs = std::collections::VecDeque::from_iter(
         [
-            "addons-forever 0.4.0 starting",
+            "addons-forever 1.0.0 starting",
             "[12:25:29] watching the AddOns folder (offline fixture)",
             "[12:25:30] listed 46 addons from disk; identifying sources in the background",
             "[12:25:47] identified sources: 45 matched, 1 unmanaged",

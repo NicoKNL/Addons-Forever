@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "addons-forever-core"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "addons-forever-gui"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "addons-forever-core",
  "arboard",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "md2html"
-version = "0.4.0"
+version = "1.0.0"
 
 [[package]]
 name = "memchr"

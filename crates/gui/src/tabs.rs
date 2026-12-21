@@ -9826,7 +9826,7 @@ mod af_pr3a_tests {
         // DUPLICATE messages exactly (the copy is the whole visible log, byte
         // for byte - no de-duplication, no stamp rewriting, no unwrapping).
         let messy: Vec<String> = [
-            "addons-forever 0.4.0 starting", // unstamped (GUI push_log line)
+            "addons-forever 1.0.0 starting", // unstamped (GUI push_log line)
             "[12:25:47] 11 update(s) available",
             "[12:25:47] 11 update(s) available", // duplicate
             "one very long line that the Log tab wraps at the panel edge but stores as a single physical line",
@@ -10592,7 +10592,7 @@ mod af140_update_state_line_tests {
         assert!(!is_update_state_line(
             "Check: 2 sources failed (curse, wowi). Showing cached data."
         ));
-        assert!(!is_update_state_line("addons-forever 0.4.0 starting"));
+        assert!(!is_update_state_line("addons-forever 1.0.0 starting"));
         assert!(!is_update_state_line("cached latest files for 46 addons"));
     }
 }

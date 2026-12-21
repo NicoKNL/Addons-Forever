@@ -6016,7 +6016,7 @@ mod restart_banner_tests {
     #[test]
     fn only_a_completed_swap_arms_the_banner() {
         for info in [
-            "Already up to date (0.4.0).",
+            "Already up to date (1.0.0).",
             "app update 9.9.9 available; self-install is a Windows feature, see Settings",
             "update failed: network",
             "app self-update is not configured. Set `update_repo = owner/repo` under [app] in the .ini (GitHub Releases)",
@@ -6026,7 +6026,7 @@ mod restart_banner_tests {
             assert!(!b.visible(), "info-only result armed the banner: {info}");
         }
         assert_eq!(parse_update_ready(UPDATED).as_deref(), Some("9.9.9"));
-        assert_eq!(parse_update_ready("Already up to date (0.4.0)."), None);
+        assert_eq!(parse_update_ready("Already up to date (1.0.0)."), None);
         // a version with dots (the Blizz-style multi-part version) survives
         assert_eq!(
             parse_update_ready(
@@ -7355,7 +7355,7 @@ mod af_ui2c3_restart_paths_tests {
         // the same words in both quiet surfaces (AFUI-13 vocabulary)
         assert_eq!(RESTART_READY_TEXT, "Restart to finish update");
         let mut b = SelfUpdateBanner::default();
-        b.on_self_update_done("Updated to 0.4.0. The new version starts on the next launch.");
+        b.on_self_update_done("Updated to 1.0.0. The new version starts on the next launch.");
         assert!(b.visible());
         b.on_later();
         assert!(!b.visible(), "Later dismisses the banner...");
