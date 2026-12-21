@@ -126,6 +126,11 @@ pub struct NetworkSection {
     pub wago_api_key: String,
     /// Never touch the network (browse cached state only).
     pub offline: bool,
+    /// AF124 (Project-Icons): fetch real provider project artwork over the
+    /// image-only network path (media.forgecdn.net / storage.tukui.org /
+    /// hub.wowup.io/img). ON by default; an explicit false opts out, and
+    /// Offline mode always wins. Local declared artwork always works without it.
+    pub load_project_icons: bool,
 }
 
 impl Default for NetworkSection {
@@ -135,6 +140,7 @@ impl Default for NetworkSection {
             github_token: String::new(),
             wago_api_key: String::new(),
             offline: false,
+            load_project_icons: true,
         }
     }
 }
@@ -385,6 +391,11 @@ impl AppConfig {
         kv(&mut s, "github_token", &self.network.github_token);
         kv(&mut s, "wago_api_key", &self.network.wago_api_key);
         kv_bool(&mut s, "offline", self.network.offline);
+        kv_bool(
+            &mut s,
+            "load_project_icons",
+            self.network.load_project_icons,
+        );
         s.push('\n');
         s.push_str("[ui]\n");
         kv(&mut s, "theme", self.ui.theme.as_str());
@@ -644,6 +655,10 @@ fn cfg_from_ini_with_report(ini: &Ini) -> Result<(AppConfig, Option<AutoUpdateMi
             .get("offline")
             .map(|v| parse_bool(v, false))
             .unwrap_or(false);
+        cfg.network.load_project_icons = s
+            .get("load_project_icons")
+            .map(|v| parse_bool(v, cfg.network.load_project_icons))
+            .unwrap_or(cfg.network.load_project_icons);
     }
     if let Some(s) = merged.get("ui") {
         if let Some(v) = s.get("theme").and_then(Theme::parse) {
@@ -960,6 +975,38 @@ mod tests {
         assert!(cfg_from_ini(&ini2).unwrap().app.self_update);
     }
 
+    #[test]
+    fn load_project_icons_defaults_on_and_round_trips() {
+        // Missing and invalid values use the default-on policy. An explicit
+        // false remains an opt-out, and the last section value wins.
+        let ini = Ini::load_from_str("[network]\ncurse_api_key = k\n").unwrap();
+        assert!(cfg_from_ini(&ini).unwrap().network.load_project_icons);
+        let ini = Ini::load_from_str("[network]\nload_project_icons = invalid\n").unwrap();
+        assert!(cfg_from_ini(&ini).unwrap().network.load_project_icons);
+        let mut cfg = AppConfig::default();
+        assert!(cfg.network.load_project_icons);
+        cfg.network.load_project_icons = false;
+        let text = cfg.to_ini_text();
+        assert!(text.contains("load_project_icons = false"), "{text}");
+        let back = cfg_from_ini(&Ini::load_from_str_noescape(&text).unwrap()).unwrap();
+        assert!(!back.network.load_project_icons);
+        cfg.network.load_project_icons = true;
+        let text = cfg.to_ini_text();
+        assert!(text.contains("load_project_icons = true"), "{text}");
+        let back = cfg_from_ini(&Ini::load_from_str_noescape(&text).unwrap()).unwrap();
+        assert!(back.network.load_project_icons);
+        let ini = Ini::load_from_str(
+            "[network]\nload_project_icons = false\n[network]\nload_project_icons = true\n",
+        )
+        .unwrap();
+        assert!(cfg_from_ini(&ini).unwrap().network.load_project_icons);
+        let ini = Ini::load_from_str(
+            "[network]\nload_project_icons = true\n[network]\nload_project_icons = false\n",
+        )
+        .unwrap();
+        assert!(!cfg_from_ini(&ini).unwrap().network.load_project_icons);
+    }
+
     /// AF-PERF Phase 2: the new `[updates] check_ttl_minutes` key round-trips,
     /// has the documented default, and clamps an out-of-range value.
     #[test]
@@ -1089,6 +1136,7 @@ mod tests {
         let cfg = AppConfig::load(&p).unwrap();
         assert!(p.exists());
         assert_eq!(cfg.app.flavor, Flavor::Forever);
+        assert!(cfg.network.load_project_icons);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1144,6 +1192,12 @@ pinned = true
         let p = AppConfig::config_path(&dir);
         std::fs::write(&p, LEGACY_INI).unwrap();
         (dir, p)
+    }
+
+    #[test]
+    fn legacy_config_without_icon_preference_defaults_on() {
+        let ini = Ini::load_from_str(LEGACY_INI).unwrap();
+        assert!(cfg_from_ini(&ini).unwrap().network.load_project_icons);
     }
 
     /// AF-UX3a spec 3: a legacy ini with per-addon auto flags loads, the

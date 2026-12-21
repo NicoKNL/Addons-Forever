@@ -136,7 +136,8 @@ pub fn parse_blocks(md: &str) -> Vec<Block> {
             *sep = false;
         }
     };
-    for line in md.lines() {
+    let mut lines = md.lines().peekable();
+    while let Some(line) = lines.next() {
         let t = line.trim();
         if t.is_empty() {
             flush_para(&mut para, &mut blocks);
@@ -172,7 +173,24 @@ pub fn parse_blocks(md: &str) -> Vec<Block> {
             blocks.push(Block::H1(parse_inlines(rest)));
         } else if let Some(rest) = t.strip_prefix("- ") {
             flush_para(&mut para, &mut blocks);
-            blocks.push(Block::Bullet(parse_inlines(rest)));
+            // Join wrapped Markdown lines before parsing inline spans.
+            // A blank line or a new structural block ends the list item.
+            let mut item = rest.to_owned();
+            while let Some(&next) = lines.peek() {
+                let t = next.trim();
+                if !(next.starts_with("  ") || next.starts_with('\t'))
+                    || t.is_empty()
+                    || t.starts_with("- ")
+                    || t.starts_with('#')
+                    || t.starts_with('|')
+                {
+                    break;
+                }
+                item.push(' ');
+                item.push_str(t);
+                lines.next();
+            }
+            blocks.push(Block::Bullet(parse_inlines(&item)));
         } else {
             para.push(t.to_string());
         }
@@ -213,6 +231,21 @@ pub const SHIPPED_SHORTCUTS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v4_continuation_lines_belong_to_their_bullet() {
+        let doc = "- **Load project\n  icons** with 'Save'.\n- Check\n  for updates.\n\nNew paragraph\n## Next\n";
+        let parsed = parse_blocks(doc);
+        assert_eq!(
+            parsed,
+            vec![
+                Block::Bullet(parse_inlines("**Load project icons** with 'Save'.")),
+                Block::Bullet(parse_inlines("Check for updates.")),
+                Block::Para(parse_inlines("New paragraph")),
+                Block::H2(parse_inlines("Next")),
+            ]
+        );
+    }
 
     #[test]
     fn the_help_document_parses_into_the_documented_sections() {

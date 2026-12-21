@@ -20,6 +20,11 @@ pub struct ParsedToc {
     pub dependencies: Vec<String>,
     pub saved_vars: Vec<String>,
     pub saved_chars: Vec<String>,
+    /// The `## IconTexture:` line, verbatim (a texture path, a numeric game
+    /// icon ID, or an `IconAtlas:` name). Real project art only; see
+    /// [`crate::icons::classify_icon_texture`] for what resolves.
+    #[serde(default)]
+    pub icon_texture: Option<String>,
     pub ids: TocIds,
 }
 
@@ -69,6 +74,7 @@ pub fn parse(content: &str) -> ParsedToc {
             "title" => t.title = Some(strip_color_codes(value)),
             "author" => t.author = Some(strip_color_codes(value)),
             "version" => t.version = Some(value.to_string()),
+            "icontexture" => t.icon_texture = nonempty(value),
             "interface" => {
                 for part in value.split(',') {
                     if let Ok(n) = part.trim().parse::<u32>() {

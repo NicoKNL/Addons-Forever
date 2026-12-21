@@ -12,8 +12,6 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            target: x86_64-pc-windows-gnu
-          - os: windows-latest
             target: x86_64-pc-windows-msvc
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -39,12 +37,6 @@ jobs:
       - name: Toolchain + target audit
         run: rustup show
       - uses: Swatinem/rust-cache@v2
-      - name: mingw toolchain (windows gnu build)
-        if: matrix.target == 'x86_64-pc-windows-gnu'
-        run: |
-          echo "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-          echo "CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc" | Out-File -FilePath $env:GITHUB_ENV -Append
-          echo "WINDRES=x86_64-w64-mingw32-windres" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: cargo build --release --target ${{ matrix.target }} -p addons-forever-gui
       # AF-PR3B (review round 2, item 7): render the shipped markdown files
       # to HTML as part of building a release. The renderer is a workspace
@@ -132,9 +124,7 @@ jobs:
           set -euo pipefail
           VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
           mkdir -p artifacts
-          for T in x86_64-pc-windows-gnu x86_64-pc-windows-msvc; do
-            (cd "payloads/$T" && zip -qryX "$GITHUB_WORKSPACE/artifacts/addons-forever-$VERSION-$T.zip" .)
-          done
+          (cd "payloads/x86_64-pc-windows-msvc" && zip -qryX "$GITHUB_WORKSPACE/artifacts/addons-forever-$VERSION-x86_64-pc-windows-msvc.zip" .)
           (cd payloads/x86_64-unknown-linux-gnu && tar -czf "$GITHUB_WORKSPACE/artifacts/addons-forever-$VERSION-x86_64-unknown-linux-gnu.tar.gz" .)
           for T in x86_64-apple-darwin aarch64-apple-darwin; do
             (cd "payloads/$T" && zip -qryX "$GITHUB_WORKSPACE/artifacts/addons-forever-$VERSION-$T-macos.zip" .)

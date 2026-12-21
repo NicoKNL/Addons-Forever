@@ -5,13 +5,19 @@
 //! addons-forever — portable WoW: Forever addon manager (egui GUI).
 
 mod app;
+mod chrome;
 mod cli;
 mod design;
 mod help;
 mod icon;
+mod project_icons;
+mod rail;
 mod rowstate;
 mod selfupdate;
 mod single;
+mod skin;
+#[cfg(test)]
+mod snapshot;
 mod tabs;
 mod tray;
 mod worker;
@@ -182,12 +188,21 @@ fn main() -> eframe::Result<()> {
 /// every factor and the min window keeps the 820x540 layout floor (the
 /// resize-matrix contract) at 1.0 and 2.0 alike. The [ui] scale slider rides
 /// ON TOP of the OS factor via `ctx.set_zoom_factor` (see `AppGui::apply_scale`).
+///
+/// The window draws its own chrome (`chrome`): no OS title bar or border,
+/// and a transparent surface so the skin's ornaments can hang past the app
+/// body. The minimum is the 820 x 540 body floor plus that margin. Both the
+/// OS shadow and a rectangular replacement are disabled: the transparent
+/// surface and the ornament artwork provide the visible surround.
 pub fn startup_options(cfg: &addons_forever_core::config::AppConfig) -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Addons Forever")
             .with_inner_size([cfg.ui.window_w, cfg.ui.window_h])
-            .with_min_inner_size(design::window::MIN)
+            .with_min_inner_size(chrome::MIN_OUTER)
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_has_shadow(false)
             .with_icon(icon::window_icon()),
         // no persistence file: window size lives in the ini, zoom too
         persistence_path: None,
@@ -263,16 +278,20 @@ pub mod theme {
 
 fn setup_style(ctx: &egui::Context) {
     let os_fonts = ui_font_data();
-    if !os_fonts.is_empty() {
+    {
+        // ARC-124: the vanilla skin fonts (the guide's families) install
+        // first; the OS faces stay behind them as the fallback chain for
+        // missing glyphs.
         let mut defs = egui::FontDefinitions::default();
+        skin::font::install(&mut defs);
         for (i, f) in os_fonts.into_iter().enumerate() {
             defs.font_data
                 .insert(format!("os-ui-{i}"), std::sync::Arc::new(f));
             if let Some(fam) = defs.families.get_mut(&egui::FontFamily::Proportional) {
-                fam.insert(0, format!("os-ui-{i}"));
+                fam.insert(1, format!("os-ui-{i}"));
             }
             if let Some(fam) = defs.families.get_mut(&egui::FontFamily::Monospace) {
-                fam.push(format!("os-ui-{i}"));
+                fam.insert(1, format!("os-ui-{i}"));
             }
         }
         ctx.set_fonts(defs);
@@ -673,11 +692,13 @@ mod af_ui2c2_dpi_tests {
     fn the_window_floor_is_expressed_in_points() {
         // 820x540 POINTS (the fill-contract floor at scale 1): the OS DPI
         // factor converts, so 125/150/200% scaling can never shrink the app
-        // below the size the resize-matrix measures.
+        // below the size the resize-matrix measures. The window adds the
+        // chrome margin on every side; the body keeps the floor.
         let opts = startup_options(&cfg());
+        let room = 2.0 * crate::chrome::MIN_MARGIN_ROOM;
         assert_eq!(
             opts.viewport.min_inner_size,
-            Some(egui::vec2(820.0, 540.0)),
+            Some(egui::vec2(820.0 + room, 540.0 + room)),
             "min window in points"
         );
         assert_eq!(

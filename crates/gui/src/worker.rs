@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
+use crate::project_icons::{self, IconIdent};
 use addons_forever_core::config::{AppConfig, AutoUpdateMigration};
 use addons_forever_core::engine::deps::{self, DepStatus};
 use addons_forever_core::engine::install::{self, InstallProgress};
@@ -48,6 +49,9 @@ pub enum Cmd {
         provider: ProviderKind,
         query: String,
         page: u32,
+        /// AF124 (Audit D3): request generation stamped at submit; every
+        /// completion carries it so superseded results can be ignored.
+        gen: u64,
     },
     Changelog {
         key: String,
@@ -73,7 +77,13 @@ pub enum Cmd {
     /// AF-UI2-C3 (AFUI-19): install a LOCAL zip dropped onto the window -
     /// the offline half of the pipeline (no download, no hash source).
     InstallLocalZip(std::path::PathBuf),
-    SaveConfig(Box<AppConfig>),
+    /// ARC-127 v3: the settings form save. `id` is the GUI's save identity,
+    /// echoed back in `Ev::ConfigSaved` so the UI applies the draft only
+    /// after the worker confirms the write (and never for a stale save).
+    SaveConfig {
+        id: u64,
+        cfg: Box<AppConfig>,
+    },
     /// AF-IMP-1: the UI's autosaves (window autosize, zoom shortcut) go
     /// through the command channel: the worker is the only ini writer, so a
     /// stale UI snapshot can never clobber `[addon ...]` sections the worker
@@ -121,6 +131,16 @@ pub enum Cmd {
     /// `Ev::ClipboardText` and fills the field that requested it.
     ClipboardRead {
         target: ClipboardTarget,
+    },
+    /// AF124 (Project-Icons): resolve one addon's project art (approved
+    /// provider thumbnail, else the addon's OWN declared local raster).
+    /// Runs detached with a bounded concurrency; the completion carries the
+    /// request generation so a stale policy switch drops it.
+    LoadProjectIcon {
+        ident: IconIdent,
+        gen: u64,
+        url: Option<String>,
+        local_dirs: Vec<PathBuf>,
     },
     /// AF-PR3A (review point 4): write text to the system clipboard on a
     /// blocking thread with the same retry budget as reads. The egui
@@ -353,6 +373,14 @@ pub enum Ev {
         upsert: Vec<AddonState>,
         remove: Vec<String>,
     },
+    /// ARC-127 v3: acknowledgment of one `Cmd::SaveConfig`. The `id` echoes
+    /// the command's save identity; `result` is the actual write outcome.
+    /// The GUI keeps the draft dirty until the matching `Ok` and shows the
+    /// error (keeping the previous active policy) on `Err`.
+    ConfigSaved {
+        id: u64,
+        result: Result<(), String>,
+    },
     /// AF-UI2-C3 (AFUI-12 / UX P1-3): the loader collapsed legacy
     /// per-addon auto-update flags into the global switch. The GUI shows
     /// the one-time consent banner (the Log line alone was the whisper).
@@ -368,6 +396,20 @@ pub enum Ev {
     },
     /// AF-P3-c spec 2: result of an off-thread clipboard read
     /// (`Cmd::ClipboardRead`), routed back to the field that requested it.
+    /// AF124 (Project-Icons): the outcome of one LoadProjectIcon job. The
+    /// provider key + external id ride back unchanged so the UI matches the
+    /// CURRENT identity + revision; a mismatch is dropped. An icon failure is
+    /// NOT Ev::Failed (it resets nothing).
+    ProjectIcon {
+        ident: IconIdent,
+        gen: u64,
+        rev: String,
+        image: Result<egui::ColorImage, String>,
+        /// ARC-127 v3: the image is a LOCAL fallback shown because the
+        /// remote fetch failed transiently; the GUI keeps a cooldown so a
+        /// later retry can upgrade to the real project artwork.
+        local_fallback: bool,
+    },
     ClipboardText {
         target: ClipboardTarget,
         result: Result<String, String>,
@@ -451,12 +493,26 @@ pub enum Ev {
         msg: String,
     },
     SearchDone {
-        #[allow(dead_code)] // reserved for UI filtering
         provider: ProviderKind,
         query: String,
         page: u32,
         items: Vec<SearchItem>,
         total: u32,
+        /// AF124 (Audit D3): generation of the Cmd::Search this answers;
+        /// anything other than the current request is dropped by the UI.
+        gen: u64,
+        /// A page failed after earlier pages succeeded: the list is real
+        /// but incomplete. Distinct from the normal result cap.
+        partial: bool,
+    },
+    /// AF124 (Audit D3): a search failed outright. Carries the same request
+    /// identity as SearchDone so an outdated failure cannot touch the
+    /// spinner, results, or any unrelated job state.
+    SearchFailed {
+        provider: ProviderKind,
+        query: String,
+        gen: u64,
+        msg: String,
     },
     ChangelogDone {
         key: String,
@@ -641,6 +697,9 @@ fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
 }
 
 struct Worker {
+    // Separate from the scan counter. Invalidate queued icon work on
+    // policy changes, even when jobs are waiting on a semaphore permit.
+    icon_epoch: Arc<std::sync::atomic::AtomicU64>,
     ev: mpsc::UnboundedSender<Ev>,
     /// Sends ScanFinished back into the command loop (spawned scans).
     cmd_tx: mpsc::UnboundedSender<Cmd>,
@@ -879,6 +938,8 @@ impl Worker {
         self.gen += 1; // supersede running scans
         let mut c = (*self.cfg).clone();
         c.app.flavor = flavor;
+        self.icon_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.cfg = Arc::new(c);
         self.ctx = AppCtx::new(self.cfg.clone(), self.ctx.app_version);
         let path = addons_forever_core::config::AppConfig::config_path(&self.data_dir);
@@ -964,7 +1025,8 @@ impl Worker {
         // point, exactly once per scan.
         self.save_state_full();
         self.log(format!(
-            "Listed {local_count} addons from disk; identifying sources in the background"
+            "Read {} from disk. Identifying sources in the background.",
+            crate::design::plural(local_count, "addon folder")
         ));
         Some(folders)
     }
@@ -1688,7 +1750,88 @@ impl Worker {
 
     /// Search fetches ALL result pages (bounded) so the UI can sort the complete
     /// result list, not just one server page.
-    async fn do_search(&mut self, provider: ProviderKind, query: String, _page: u32) {
+    /// AF124 (Project-Icons): detached icon fetch - three concurrent jobs
+    /// shared process-wide, unique queue enforced on the UI side. Never
+    /// awaited inside the command loop.
+    fn spawn_icon_job(
+        &self,
+        ident: IconIdent,
+        gen: u64,
+        url: Option<String>,
+        local_dirs: Vec<PathBuf>,
+    ) {
+        let rev = project_icons::revision_of(url.as_deref(), &local_dirs);
+        let ev = self.ev.clone();
+        let cfg = self.cfg.clone();
+        let epoch = self.icon_epoch.clone();
+        let issued = epoch.load(std::sync::atomic::Ordering::SeqCst);
+        let ua = self.cfg.user_agent(env!("CARGO_PKG_VERSION"));
+        tokio::spawn(async move {
+            use std::sync::OnceLock;
+            static SEM: OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = OnceLock::new();
+            let sem = SEM.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(3)));
+            let permit = match sem.clone().acquire_owned().await {
+                Ok(p) => p,
+                Err(_) => return,
+            };
+            let current = || epoch.load(std::sync::atomic::Ordering::SeqCst) == issued;
+            // ARC-127 v3: distinguish a transient REMOTE failure (worth a
+            // later retry after the local fallback) from a remote that was
+            // never attempted (offline / no URL / host not allowed).
+            let mut remote_transient_failure = false;
+            let remote = if let Some(u) = url.as_deref().filter(|u| {
+                current()
+                    && cfg.network.load_project_icons
+                    && !cfg.network.offline
+                    && addons_forever_core::icons::provider_image_allowed(&ident.provider, u)
+            }) {
+                let client = addons_forever_core::net::build_image_client(&ua);
+                match addons_forever_core::net::get_image(&client, &ident.provider, u).await {
+                    Ok(bytes) => Some(bytes),
+                    Err(_) => {
+                        remote_transient_failure = true;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let image = if current() {
+                tokio::task::spawn_blocking(move || {
+                    if let Some(img) = remote
+                        .as_deref()
+                        .and_then(|bytes| project_icons::decode_bounded(bytes).ok())
+                    {
+                        return Ok((img, false));
+                    }
+                    // Remote absent (not attempted or failed) or undecodable:
+                    // fall back to the addon's own local file. The fallback is
+                    // retry-worthy only when the remote transport failed.
+                    project_icons::load_declared_local_icon(&cfg, &local_dirs)
+                        .map(|img| (img, remote_transient_failure))
+                })
+                .await
+                .map_err(|_| "icon reader failed".to_string())
+                .and_then(|r| r)
+            } else {
+                Err("superseded".to_string())
+            };
+            drop(permit);
+            let (image, local_fallback) = match image {
+                Ok((img, fb)) => (Ok(img), fb),
+                Err(e) => (Err(e), false),
+            };
+            let _ = ev.send(Ev::ProjectIcon {
+                ident,
+                gen,
+                rev,
+                image,
+                local_fallback,
+            });
+        });
+    }
+
+    async fn do_search(&mut self, provider: ProviderKind, query: String, gen: u64, _page: u32) {
         const PER: usize = 50;
         // AF-P3-b spec 4: the cap constant is module-level (the UI's
         // "showing N of M" line reads the same number the fetch enforces).
@@ -1723,10 +1866,15 @@ impl Worker {
                 }
             }
         }
+        let partial = err.is_some();
         if let Some(e) = err {
             if all.is_empty() {
-                let _ = self.ev.send(Ev::Failed {
-                    key: "search".into(),
+                // AF124 (Audit D3): a failed search is search-scoped, never
+                // the generic Failed event (which resets unrelated jobs).
+                let _ = self.ev.send(Ev::SearchFailed {
+                    provider,
+                    query,
+                    gen,
                     msg: format!("{} search: {e}", provider.label()),
                 });
                 return;
@@ -1747,6 +1895,8 @@ impl Worker {
             page: 0,
             items: all,
             total: total as u32,
+            gen,
+            partial,
         });
     }
 
@@ -1798,7 +1948,7 @@ impl Worker {
         }
     }
 
-    fn do_save_config(&mut self, mut new_cfg: AppConfig, path: &Path) {
+    fn do_save_config(&mut self, id: u64, mut new_cfg: AppConfig, path: &Path) {
         // AF-13: the settings form carries a GUI-side snapshot; the worker's
         // [addon ...] intent (auto-update, channel, ignored, pins written
         // since the form opened) is newer and must survive the whole-config
@@ -1808,13 +1958,16 @@ impl Worker {
         }
         if let Err(e) = new_cfg.save(path) {
             // a read-only location (Program Files without elevation) is the
-            // classic reason settings never take effect
-            let _ = self.ev.send(Ev::Failed {
-                key: "config".into(),
-                msg: format!(
+            // classic reason settings never take effect. ARC-127 v3: the
+            // failure goes back as the save acknowledgment so the settings
+            // form can show it and keep the previous active policy; the
+            // worker config is left untouched (the early return).
+            let _ = self.ev.send(Ev::ConfigSaved {
+                id,
+                result: Err(format!(
                     "Save: {e} - the settings file {} is not writable; move the app folder somewhere writable (e.g. your user profile) or run it once as administrator",
                     path.display()
-                ),
+                )),
             });
             return;
         }
@@ -1823,6 +1976,15 @@ impl Worker {
             self.cfg.app.addons_dir.clone().unwrap_or_default(),
             self.cfg.app.auto_detect,
         );
+        if new_cfg.network.load_project_icons != self.cfg.network.load_project_icons
+            || new_cfg.network.offline != self.cfg.network.offline
+            || new_cfg.app.addons_dir != self.cfg.app.addons_dir
+            || new_cfg.app.auto_detect != self.cfg.app.auto_detect
+            || new_cfg.app.flavor != self.cfg.app.flavor
+        {
+            self.icon_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         self.cfg = Arc::new(new_cfg);
         self.ctx = AppCtx::new(self.cfg.clone(), self.ctx.app_version);
         // AF-UX3a spec 3: the global switch owns auto-update - every managed
@@ -1862,6 +2024,10 @@ impl Worker {
                 self.start_scan();
             }
         }
+        // ARC-127 v3: acknowledge the save only after the write and the
+        // internal apply succeeded, so the GUI can lift the draft's dirty
+        // state for exactly this save identity.
+        let _ = self.ev.send(Ev::ConfigSaved { id, result: Ok(()) });
     }
 
     /// Query the app release feed. On startup (`manual == false`) a found
@@ -2352,6 +2518,7 @@ async fn run_inner(
     let (dialogs_seam, clipboard_seam): (Arc<dyn DialogDriver>, Arc<dyn ClipboardDriver>) =
         (Arc::new(RfdDialogs), Arc::new(ArboardClipboard));
     let mut w = Worker {
+        icon_epoch: Arc::default(),
         ev: ev.clone(),
         cmd_tx,
         cfg: cfg.clone(),
@@ -2530,9 +2697,6 @@ async fn dispatch(
                 // AF-P3-c spec 4: a provider-scan report re-keys/commits the
                 // whole view -> full sync (measured in the frame-budget rig).
                 w.save_state_full();
-                w.log(format!(
-                    "Listed {matched} addons from disk ({unmatched} unmanaged)"
-                ));
                 let _ = w.ev.send(Ev::ScanDone { matched, unmatched });
             }
         }
@@ -2558,9 +2722,7 @@ async fn dispatch(
                 w.save_state_full();
                 let resolved = report.matched.len();
                 let unresolved = report.unmatched.len();
-                w.log(format!(
-                    "Identified sources: {resolved} matched, {unresolved} unmanaged"
-                ));
+                // EnrichDone emits the single summary in the GUI.
                 let _ = w.ev.send(Ev::EnrichDone {
                     resolved,
                     unresolved,
@@ -2596,14 +2758,16 @@ async fn dispatch(
                 // AF-P3-c spec 4: the checked store merges back wholesale
                 // (every row's cached metadata/last_check moved) -> full.
                 w.save_state_full();
-                if !outcome.updates.is_empty() {
-                    w.log(format!("{} update(s) available", outcome.updates.len()));
+                // On clean checks CheckDone owns the summary, including
+                // scoped checks. A partial/offline summary still needs a count.
+                if (outcome.offline || !outcome.failed.is_empty()) && !outcome.updates.is_empty() {
+                    w.log(format!(
+                        "{} available",
+                        crate::design::plural(outcome.updates.len(), "update")
+                    ));
                 }
                 for (label, msg) in &outcome.failed {
                     w.log(format!("check: {label} failed: {msg} (cached data used)"));
-                }
-                if outcome.offline {
-                    w.log("check: offline mode, evaluated from cache only");
                 }
                 let _ = w.ev.send(Ev::CheckDone {
                     updates: outcome.updates.clone(),
@@ -2690,7 +2854,14 @@ async fn dispatch(
             provider,
             query,
             page,
-        } => w.do_search(provider, query, page).await,
+            gen,
+        } => w.do_search(provider, query, gen, page).await,
+        Cmd::LoadProjectIcon {
+            ident,
+            gen,
+            url,
+            local_dirs,
+        } => w.spawn_icon_job(ident, gen, url, local_dirs),
         Cmd::Changelog { key } => w.do_changelog(key).await,
         Cmd::ExportAddons(p) => w.do_export(p),
         Cmd::ImportAddons(p) => w.do_import(p).await,
@@ -2721,6 +2892,9 @@ async fn dispatch(
             external_id,
         } => {
             if let Some(mut st) = w.store.addons.remove(&key) {
+                if st.provider != provider || st.external_id != external_id {
+                    st.icon_url = None;
+                }
                 st.provider = provider;
                 st.external_id = external_id.clone();
                 st.key = AddonState::key(provider, &external_id);
@@ -2740,9 +2914,9 @@ async fn dispatch(
                 ));
             }
         }
-        Cmd::SaveConfig(new_cfg) => {
+        Cmd::SaveConfig { id, cfg } => {
             let path = AppConfig::config_path(&w.data_dir);
-            w.do_save_config(*new_cfg, &path);
+            w.do_save_config(id, *cfg, &path);
         }
         Cmd::SaveUiConfig(patch) => {
             w.do_save_ui(*patch);
@@ -3059,6 +3233,7 @@ mod tests {
         };
         let cfg = Arc::new(AppConfig::default()); // no [hint] sections
         let mut w = Worker {
+            icon_epoch: Arc::default(),
             ev,
             cmd_tx,
             ctx: AppCtx::new(cfg.clone(), "test"),
@@ -3222,6 +3397,69 @@ mod tests {
         let back = AppConfig::load(&p).unwrap();
         assert_eq!(back.ui, cfg.ui, "sort survives the ini round-trip");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// ARC-127 v3: the settings save is acknowledged by the worker with the
+    /// save identity. A successful write reports `Ok` and applies the new
+    /// policy; a failing writer reports `Err` and leaves the active policy
+    /// untouched so the GUI can keep the draft and retry.
+    #[test]
+    fn save_config_is_acknowledged_with_its_identity() {
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel::<Cmd>();
+        let (ev, mut ev_rx) = mpsc::unbounded_channel::<Ev>();
+        let (watcher_tx, watcher_rx) = mpsc::unbounded_channel::<()>();
+        let cfg = Arc::new(AppConfig::default());
+        let dir = std::env::temp_dir().join(format!("fa-save-ack-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut w = Worker {
+            icon_epoch: Arc::default(),
+            ev,
+            cmd_tx,
+            ctx: AppCtx::new(cfg.clone(), "test"),
+            cfg: cfg.clone(),
+            data_dir: dir.clone(),
+            store: StateStore::default(),
+            gen: 0,
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            jobs_running: 0,
+            pending_folders: Vec::new(),
+            startup_check_armed: false,
+            pending_check_auto_apply: false,
+            apply_all_pending: None,
+            test_providers: Vec::new(),
+            flavor_cache: Default::default(),
+            dirty: Default::default(),
+            removed: Default::default(),
+            dialogs: Arc::new(RfdDialogs),
+            clipboard: Arc::new(ArboardClipboard),
+            _watcher: None,
+            watcher_tx,
+            watcher_rx,
+        };
+        let ack = |rx: &mut mpsc::UnboundedReceiver<Ev>, want: u64| -> Result<(), String> {
+            while let Ok(e) = rx.try_recv() {
+                if let Ev::ConfigSaved { id, result } = e {
+                    assert_eq!(id, want, "the ack echoes the save identity");
+                    return result;
+                }
+            }
+            panic!("no ConfigSaved acknowledgment for save {want}");
+        };
+        // successful write -> Ok ack, active policy updated
+        let mut draft = AppConfig::default();
+        draft.ui.scale = 1.25;
+        w.do_save_config(7, draft, &AppConfig::config_path(&dir));
+        assert!(ack(&mut ev_rx, 7).is_ok());
+        assert_eq!(w.cfg.ui.scale, 1.25, "active policy updated on success");
+        // failing writer (the config path's parent is a file) -> Err ack and
+        // the previous active policy is kept
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let before = w.cfg.clone();
+        w.do_save_config(8, AppConfig::default(), &blocker.join("addons-forever.ini"));
+        assert!(ack(&mut ev_rx, 8).is_err(), "the unwritable path must fail");
+        assert_eq!(w.cfg, before, "a failed write keeps the active policy");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn row(key: &str, provider: &str, auto: bool) -> addons_forever_core::store::AddonState {

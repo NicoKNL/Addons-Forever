@@ -149,6 +149,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_extras",
+ "image",
  "libc",
  "open",
  "png",
@@ -163,6 +164,7 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]
@@ -2511,6 +2513,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
